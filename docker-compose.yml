@@ -1,0 +1,22 @@
+# ALG 27. Compose topology: API service, four durable volumes, one port.
+services:
+  api:
+    build:
+      context: .
+      args:
+        VARIANT: ${VARIANT:-cpu}
+    image: dnr-system:${VARIANT:-cpu}
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./data:/app/data
+      - ./checkpoints:/app/checkpoints
+      - ./reports:/app/reports
+      - ./uploads:/app/uploads
+    environment:
+      DNR_BAND: "0.95-1.05"
+      DNR_SOLVER: bfs
+      DNR_DEVICE: cpu
+    # gpu profile: add
+    #   deploy: { resources: { reservations: { devices: [{ driver: nvidia, count: 1, capabilities: [gpu] }] } } }
+    #   environment: DNR_DEVICE=cuda

@@ -1,0 +1,76 @@
+﻿<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DNR PPO-MoE</title>
+  <style>
+    :root { font-size: clamp(14px, 2vw, 16px); }
+    body { margin: 0; font-family: system-ui, sans-serif; background: #f6f7f9; }
+    main { max-width: 960px; margin: 0 auto; padding: 1.5rem; }
+    .card { background: #fff; border-radius: 8px; padding: 1rem 1.25rem; margin-bottom: 1rem;
+            box-shadow: 0 1px 3px rgba(0,0,0,.08); }
+    .grid { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); }
+    table { width: 100%; border-collapse: collapse; display: block; overflow-x: auto; }
+    th, td { padding: .4rem .6rem; text-align: left; border-bottom: 1px solid #eee; }
+    #status { font-weight: 600; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Distribution Network Reconfiguration (PPO-MoE)</h1>
+  <div class="card">
+    <h2>Upload dataset</h2>
+    <p>Upload canonical CSV set (bus.csv, branch.csv, config.csv) or a supported source archive.</p>
+    <form id="upload-form">
+      <input type="file" id="files" multiple accept=".csv,.zip" required>
+      <button type="submit">Upload</button>
+    </form>
+    <p id="status"></p>
+  </div>
+  <div class="card">
+    <h2>Report</h2>
+    <div id="report"><p>No job yet.</p></div>
+  </div>
+</main>
+<script>
+  const form = document.getElementById("upload-form");
+  const status = document.getElementById("status");
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const fd = new FormData();
+    for (const f of document.getElementById("files").files) fd.append("files", f);
+    fd.append("spec", JSON.stringify({ mode: "zero_shot", band: [0.95, 1.05], budget: 100, seed: 0 }));
+    const res = await fetch("/jobs", { method: "POST", body: fd });
+    if (!res.ok) { status.textContent = "Upload rejected: " + (await res.text()); return; }
+    const { job_id } = await res.json();
+    status.textContent = "Queued: " + job_id;
+    const timer = setInterval(async () => {
+      const job = await (await fetch("/jobs/" + job_id)).json();
+      status.textContent = job.status + (job.stage ? " — " + job.stage : "");
+      if (job.status === "done" || job.status === "failed") {
+        clearInterval(timer);
+        if (job.status === "done") {
+          const report = await (await fetch("/jobs/" + job_id + "/report")).json();
+          renderReport(report);
+        }
+      }
+    }, 2000);
+  });
+  function renderReport(r) {
+    const el = document.getElementById("report");
+    el.innerHTML =
+      "<div class=\"grid\">" +
+      "<div class=\"card\"><h3>Loss before</h3><p>" + (r.before ? r.before.P_loss_kw : "—") + " kW</p></div>" +
+      "<div class=\"card\"><h3>Loss after</h3><p>" + (r.after ? r.after.P_loss_kw : "—") + " kW</p></div>" +
+      "<div class=\"card\"><h3>v_min after</h3><p>" + (r.after ? r.after.v_min : "—") + " pu</p></div>" +
+      "<div class=\"card\"><h3>Band fraction</h3><p>" + (r.after ? r.after.band_frac : "—") + "</p></div>" +
+      "<div class=\"card\"><h3>Gap (" + (r.gap_label || "—") + ")</h3><p>" + (r.gap || "—") + "</p></div>" +
+      "<div class=\"card\"><h3>Switch ops</h3><p>" + (r.actions ? r.actions.length : 0) + "</p></div>" +
+      "</div>" +
+      "<h3>Actions</h3>" +
+      "<table><tbody>" + (r.actions || []).map(function(a) { return "<tr><td>" + a.describe + "</td></tr>"; }).join("") + "</tbody></table>";
+  }
+</script>
+</body>
+</html>

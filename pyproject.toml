@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dnr-system"
+version = "0.1.0"
+description = "Distribution network reconfiguration with PPO and a loop-based Mixture-of-Experts policy"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy",
+    "pandas",
+    "scipy",
+    "torch",
+    "pandapower",
+    "pulp",            # MILP reference (ALG 17)
+    "fastapi",
+    "uvicorn[standard]",
+    "python-multipart",
+    "networkx",
+    "pyyaml",
+]
+
+[project.optional-dependencies]
+dss = ["dss-python"]       # OpenDSS backend (ALG 6 parity, EPRI circuits)
+dev = ["pytest", "ruff", "mypy"]
+
+[project.scripts]
+dnr = "dnr.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["dnr*"]
+
+[tool.setuptools.package-data]
+"dnr.service" = ["static/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

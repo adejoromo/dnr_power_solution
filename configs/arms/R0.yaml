@@ -1,0 +1,10 @@
+﻿# Arm R0
+encoder: none
+experts: none
+policy_head: none
+coupling_mask: none
+replay: none
+value_heads: none
+algorithm: reference
+# Reference-only arm: MILP/SA on the same frozen scenarios.
+

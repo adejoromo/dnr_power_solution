@@ -1,0 +1,15 @@
+﻿# Arm A2
+encoder: gnn
+experts: none
+policy_head: dense
+coupling_mask: off
+replay: ppo-only
+value_heads: single
+algorithm: ppo
+# Ablation arm: identical budgets, identical frozen evaluation, >=5 seeds (ALG 28, Appendix B).
+budget:
+  env_steps: 500000
+  eval_budget: 100
+  seeds: [0, 1, 2, 3, 4]
+networks: [ieee33, ieee69]
+curriculum: standard
