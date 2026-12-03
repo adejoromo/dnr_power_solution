@@ -1,5 +1,83 @@
-﻿"""SolverBackend protocol and Solution record (ALG 4-6).
+﻿"""SolverBackend protocol, Solution record and structural checks (ALG 4-5).
 
-Placeholder module. Implement per the design document.
+The solver layer turns a switch configuration into physics: voltages,
+flows, losses and constraint status. Three backends implement one protocol
+(balanced sweep, pandapower, OpenDSS). ALG 5 defines the structural checks
+every backend shares: radiality via union-find, island-freedom, O(E*alpha(N)).
+An invalid configuration can never enter a power flow (Concept C22).
 """
+from __future__ import annotations
 
+from dataclasses import dataclass, field
+from typing import Protocol, runtime_checkable
+
+import numpy as np
+
+from dnr.schema.graph import GraphData
+
+V_BAND_KEY = "v_band"
+
+
+@dataclass
+class Solution:
+    """Result of one power-flow solve on one switch configuration."""
+    V: np.ndarray = None                # (N,) complex bus voltages, pu
+    S_flow: np.ndarray = None           # (E,) complex sending-end power, pu
+    P_loss_kw: float = 0.0
+    v_min: float = 0.0                  # min |V| over non-slack buses, pu
+    v_max: float = 0.0
+    band_fraction: float = 0.0          # fraction of buses inside the band
+    converged: bool = False
+    sweeps: int = 0
+    valid: bool = False                 # structural verdict (ALG 5)
+    reason: str = ""
+
+    def band_fraction_in(self, band, exclude_slack: int | None = None) -> float:
+        mags = np.abs(self.V)
+        if exclude_slack is not None:
+            mags = np.delete(mags, exclude_slack)
+        return float(np.mean((mags >= band[0]) & (mags <= band[1])))
+
+
+def topological_checks(g: GraphData, switch_states) -> tuple[bool, str]:
+    """ALG 5: radial AND island-free via union-find over closed edges.
+
+    N-1 closed edges AND full connectivity is necessary and sufficient for
+    a radial feeder. Islands without the slack are reported as diagnostics.
+    """
+    n = g.n_buses
+    status = np.asarray(
+        g.status if switch_states is None else switch_states, dtype=int)
+    closed = [i for i in range(g.n_edges) if status[i] == 1]
+
+    parent = list(range(n))
+
+    def find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    for e in closed:
+        a, b = int(g.edge_index[0, e]), int(g.edge_index[1, e])
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent[ra] = rb
+
+    root_comp = find(g.bus_pos(g.meta.slack_bus))
+    islands = [i for i in range(n) if find(i) != root_comp]
+    if islands:
+        buses = [int(g.bus_ids[i]) for i in islands]
+        return False, f"islands without slack: buses {buses}"
+    if len(closed) != n - 1:
+        return False, (f"not radial: {len(closed)} closed edges, "
+                       f"need N-1 = {n - 1}")
+    return True, "radial and island-free"
+
+
+@runtime_checkable
+class SolverBackend(Protocol):
+    """One method, three interchangeable implementations (ALG 4-6)."""
+
+    def solve(self, g: GraphData, switch_states=None, **kw) -> Solution:
+        ...
