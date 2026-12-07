@@ -1,10 +1,20 @@
-﻿# Arm R0
+﻿# Arm R0: reference-only (MILP exact for small, SA heuristic for large)
+# Purpose: provides the yardstick for all gap calculations — not a learning arm.
+# Every learned arm's headline metric is gap-to-R0 on the frozen suite.
 encoder: none
-experts: none
 policy_head: none
-coupling_mask: none
-replay: none
-value_heads: none
 algorithm: reference
-# Reference-only arm: MILP/SA on the same frozen scenarios.
-
+experts: none
+coupling_mask: none
+value_heads: none
+replay: none
+bc_warmstart: false
+budget:
+  env_steps: 0
+  eval_budget: 100
+  seeds: [0, 1, 2, 3, 4]
+  eval_every_steps: 0
+networks: [ieee33, ieee69]
+curriculum: none
+milp_threshold_buses: 100
+sa_budget: 2000

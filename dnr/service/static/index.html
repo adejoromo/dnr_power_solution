@@ -1,76 +1,827 @@
 ﻿<!doctype html>
 <html lang="en">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>DNR PPO-MoE</title>
-  <style>
-    :root { font-size: clamp(14px, 2vw, 16px); }
-    body { margin: 0; font-family: system-ui, sans-serif; background: #f6f7f9; }
-    main { max-width: 960px; margin: 0 auto; padding: 1.5rem; }
-    .card { background: #fff; border-radius: 8px; padding: 1rem 1.25rem; margin-bottom: 1rem;
-            box-shadow: 0 1px 3px rgba(0,0,0,.08); }
-    .grid { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); }
-    table { width: 100%; border-collapse: collapse; display: block; overflow-x: auto; }
-    th, td { padding: .4rem .6rem; text-align: left; border-bottom: 1px solid #eee; }
-    #status { font-weight: 600; }
-  </style>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DNR PPO-MoE</title>
+<style>
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+:root{
+  --bg:#f1f5f9;--surface:#fff;--border:#e2e6ea;
+  --accent:#2563eb;--ok:#16a34a;--warn:#d97706;--danger:#dc2626;
+  --muted:#6b7280;--text:#0f172a;
+  --r:10px;--sh:0 1px 4px rgba(0,0,0,.09);
+  font-size:clamp(13px,1.35vw,15px);
+}
+body{font-family:system-ui,-apple-system,sans-serif;
+     background:var(--bg);color:var(--text);line-height:1.55}
+
+/* layout */
+.wrap{max-width:1140px;margin:0 auto;padding:1.4rem 1rem 4rem}
+.row2{display:grid;gap:.9rem;grid-template-columns:1fr 1fr}
+
+/* card */
+.card{background:var(--surface);border-radius:var(--r);
+      border:1px solid var(--border);padding:1rem 1.2rem;
+      box-shadow:var(--sh)}
+
+/* typography */
+.page-title{font-size:1.4rem;font-weight:700;margin-bottom:1.1rem;
+            display:flex;align-items:center;gap:.6rem}
+.page-title svg{flex-shrink:0}
+.section-title{font-size:.98rem;font-weight:600;margin-bottom:.7rem}
+.hint{font-size:.82rem;color:var(--muted)}
+
+/* upload form */
+.urow{display:flex;gap:.5rem;flex-wrap:wrap;align-items:center;margin-top:.5rem}
+.urow input[type=file]{flex:1 1 220px;border:1px solid var(--border);
+  border-radius:var(--r);padding:.38rem .65rem;background:var(--surface);
+  font-size:.88rem}
+.btn{padding:.38rem 1rem;border-radius:var(--r);border:none;
+     cursor:pointer;font-size:.88rem;font-weight:600;transition:.15s opacity}
+.btn-p{background:var(--accent);color:#fff}
+.btn-p:hover{opacity:.86}
+.btn-s{background:var(--surface);color:var(--accent);border:1px solid var(--accent)}
+.btn-s:disabled{opacity:.35;cursor:default}
+.btn-sm{padding:.28rem .7rem;font-size:.8rem}
+
+/* progress bar */
+.prog-wrap{height:5px;background:var(--border);border-radius:3px;
+           margin-top:.55rem;overflow:hidden}
+.prog-bar{height:100%;width:0;background:var(--accent);
+          border-radius:3px;transition:width .4s ease}
+
+/* status badge */
+.badge{display:inline-flex;align-items:center;gap:.35rem;
+       padding:.18rem .65rem;border-radius:999px;font-size:.78rem;font-weight:700}
+.bq{background:#e0e7ff;color:#3730a3}
+.br{background:#fef3c7;color:#92400e}
+.bd{background:#d1fae5;color:#065f46}
+.bf{background:#fee2e2;color:#991b1b}
+.blink{animation:blink 1s step-end infinite}
+@keyframes blink{50%{opacity:.45}}
+
+/* metric grid */
+.mg{display:grid;gap:.7rem;
+    grid-template-columns:repeat(auto-fit,minmax(145px,1fr));
+    margin-bottom:1rem}
+.mc{border-radius:var(--r);border:1px solid var(--border);
+    padding:.7rem 1rem;background:var(--surface)}
+.mc.hi{border-top:3px solid var(--ok)}
+.mc.wa{border-top:3px solid var(--warn)}
+.mc h4{font-size:.78rem;color:var(--muted);font-weight:600;margin-bottom:.2rem}
+.mc .val{font-size:1.3rem;font-weight:700}
+.mc .sub{font-size:.76rem;color:var(--muted);margin-top:.1rem}
+
+/* noop banner */
+.noop{background:#d1fae5;color:#065f46;border-radius:var(--r);
+      padding:.6rem 1rem;margin-bottom:.9rem;font-weight:600;font-size:.9rem}
+
+/* tabs */
+.tabs{display:flex;gap:.4rem;flex-wrap:wrap;margin-bottom:.85rem;
+      border-bottom:2px solid var(--border);padding-bottom:.4rem}
+.tab{padding:.3rem .85rem;border-radius:var(--r) var(--r) 0 0;
+     border:1px solid transparent;background:transparent;
+     cursor:pointer;font-size:.86rem;font-weight:500;color:var(--muted)}
+.tab:hover{background:var(--bg);color:var(--text)}
+.tab.on{background:var(--surface);border-color:var(--border) var(--border)
+        var(--surface) var(--border);color:var(--accent);font-weight:700;
+        margin-bottom:-2px}
+
+/* zoom bar */
+.zbar{display:flex;gap:.4rem;align-items:center;margin-bottom:.6rem;flex-wrap:wrap}
+.zbar button{padding:.22rem .6rem;border-radius:5px;border:1px solid var(--border);
+             background:var(--surface);cursor:pointer;font-size:.82rem}
+.zbar label{font-size:.82rem;color:var(--muted);cursor:pointer;
+            display:flex;align-items:center;gap:.3rem}
+
+/* canvases */
+canvas{display:block;border-radius:var(--r)}
+#net-canvas{cursor:grab;border:1px solid var(--border)}
+#net-canvas:active{cursor:grabbing}
+
+/* legend */
+.leg{display:flex;gap:.8rem;flex-wrap:wrap;font-size:.78rem;
+     color:var(--muted);margin-top:.6rem}
+.leg span{display:flex;align-items:center;gap:.3rem}
+.sw{width:14px;height:14px;border-radius:3px;display:inline-block;flex-shrink:0}
+.swline{width:18px;height:3px;border-radius:1px;display:inline-block;flex-shrink:0}
+
+/* tables */
+.tw{overflow-x:auto;border-radius:var(--r)}
+table{width:100%;border-collapse:collapse;font-size:.85rem}
+th{text-align:left;padding:.38rem .6rem;border-bottom:2px solid var(--border);
+   color:var(--muted);font-weight:600;white-space:nowrap}
+td{padding:.35rem .6rem;border-bottom:1px solid var(--border);vertical-align:middle}
+tr:last-child td{border:0}
+.ok{color:var(--ok);font-weight:700}
+.dk{color:var(--danger);font-weight:700}
+.wa{color:var(--warn);font-weight:700}
+.lbl-exact{color:var(--ok);font-weight:700}
+.lbl-heuristic{color:var(--warn);font-weight:700}
+.lbl-refused{color:var(--danger);font-weight:700}
+
+/* step badge */
+.step-badge{display:inline-block;width:22px;height:22px;border-radius:50%;
+            background:var(--accent);color:#fff;font-size:.74rem;
+            font-weight:700;text-align:center;line-height:22px}
+
+/* tooltip */
+#tip{position:fixed;background:#1e293b;color:#f8fafc;font-size:.78rem;
+     padding:.4rem .7rem;border-radius:7px;pointer-events:none;
+     display:none;max-width:210px;line-height:1.45;z-index:1000;
+     box-shadow:0 4px 12px rgba(0,0,0,.35)}
+
+/* attr bar */
+.abar-wrap{display:flex;align-items:center;gap:.6rem;margin-bottom:.35rem}
+.abar{height:11px;background:var(--accent);border-radius:3px;min-width:4px}
+
+/* responsive */
+@media(max-width:650px){
+  .row2{grid-template-columns:1fr}
+  .mg{grid-template-columns:1fr 1fr}
+}
+</style>
 </head>
 <body>
-<main>
-  <h1>Distribution Network Reconfiguration (PPO-MoE)</h1>
-  <div class="card">
-    <h2>Upload dataset</h2>
-    <p>Upload canonical CSV set (bus.csv, branch.csv, config.csv) or a supported source archive.</p>
-    <form id="upload-form">
-      <input type="file" id="files" multiple accept=".csv,.zip" required>
-      <button type="submit">Upload</button>
-    </form>
-    <p id="status"></p>
+<div class="wrap">
+
+<!-- ═══ HEADER ═══════════════════════════════════════════════════════ -->
+<h1 class="page-title">
+  <svg width="26" height="26" viewBox="0 0 24 24" fill="none"
+       stroke="#2563eb" stroke-width="2" stroke-linecap="round">
+    <circle cx="12" cy="12" r="10"/><path d="M12 8v4l3 3"/>
+  </svg>
+  Distribution Network Reconfiguration &mdash; PPO-MoE
+</h1>
+
+<!-- ═══ UPLOAD ═══════════════════════════════════════════════════════ -->
+<div class="card" style="margin-bottom:.9rem">
+  <p class="section-title">Upload dataset</p>
+  <p class="hint">Upload <strong>bus.csv</strong>, <strong>branch.csv</strong>
+  and <strong>config.csv</strong> (canonical schema or column-alias variants).</p>
+  <form id="uform" class="urow">
+    <input type="file" id="files" multiple accept=".csv,.zip" required>
+    <button class="btn btn-p" type="submit">&#9654; Solve</button>
+    <button class="btn btn-s btn-sm" id="btn-json" disabled>&#8659; JSON</button>
+    <button class="btn btn-s btn-sm" id="btn-csv"  disabled>&#8659; CSV</button>
+  </form>
+  <div id="sw" style="margin-top:.55rem;min-height:1.5rem"></div>
+  <div class="prog-wrap"><div class="prog-bar" id="pb"></div></div>
+</div>
+
+<!-- ═══ RESULTS (hidden until job done) ══════════════════════════════ -->
+<div id="results" style="display:none">
+
+  <div id="noop" class="noop" style="display:none">
+    &#10003; This network is already optimal — no switching required. Confirmed with evidence.
   </div>
-  <div class="card">
-    <h2>Report</h2>
-    <div id="report"><p>No job yet.</p></div>
+
+  <!-- metric cards -->
+  <div id="mg" class="mg"></div>
+
+  <!-- tabs -->
+  <div class="tabs" id="tabs">
+    <button class="tab on" data-t="network">&#9906; Network</button>
+    <button class="tab" data-t="voltage">&#9661; Voltage</button>
+    <button class="tab" data-t="loss">&#9646; Loss</button>
+    <button class="tab" data-t="actions">&#8629; Actions</button>
+    <button class="tab" data-t="cost">&#9881; Cost</button>
+    <button class="tab" data-t="attr">&#9790; Attribution</button>
   </div>
-</main>
+
+  <!-- NETWORK TAB -->
+  <div id="tab-network" class="card">
+    <p class="section-title">Network topology &mdash; reconfiguration result</p>
+    <p class="hint" style="margin-bottom:.6rem">
+      Scroll to zoom &nbsp;&#8226;&nbsp; Drag to pan &nbsp;&#8226;&nbsp;
+      Hover node/edge for details
+    </p>
+    <div class="zbar">
+      <button id="zin">＋</button>
+      <button id="zout">－</button>
+      <button id="zfit">Fit</button>
+      <label><input type="checkbox" id="chk-after" checked> Show after-state</label>
+    </div>
+    <canvas id="net-canvas" style="width:100%;height:490px"></canvas>
+    <div class="leg">
+      <span><span class="swline" style="background:#1e40af"></span>Closed branch</span>
+      <span><span class="swline" style="background:#cbd5e1;border-top:2px dashed #94a3b8;height:0"></span>Open tie</span>
+      <span><span class="swline" style="background:#16a34a;height:4px"></span>Newly closed</span>
+      <span><span class="swline" style="background:#ef4444;height:4px"></span>Opened</span>
+      <span><span class="sw" style="background:#fbbf24;border-radius:50%"></span>Below 0.95 pu</span>
+      <span><span class="sw" style="background:#3b82f6;border-radius:50%"></span>Slack bus</span>
+    </div>
+  </div>
+
+  <!-- VOLTAGE TAB -->
+  <div id="tab-voltage" class="card" style="display:none">
+    <p class="section-title">Bus voltage profile</p>
+    <canvas id="vchart" style="width:100%;height:280px"></canvas>
+    <div class="leg">
+      <span><span class="swline" style="background:#93c5fd"></span>Before reconfig</span>
+      <span><span class="swline" style="background:#16a34a;height:3px"></span>After reconfig</span>
+      <span><span class="swline" style="background:#ef4444;height:1px;border-top:2px dashed #ef4444;width:18px"></span>0.95 / 1.05 pu band</span>
+      <span><span class="sw" style="background:rgba(22,163,74,.2);border:1px solid #16a34a;border-radius:2px"></span>Improved buses</span>
+      <span><span class="sw" style="background:rgba(239,68,68,.12);border:1px solid #ef4444;border-radius:2px"></span>Still below band</span>
+    </div>
+  </div>
+
+  <!-- LOSS TAB -->
+  <div id="tab-loss" class="card" style="display:none">
+    <p class="section-title">Active power loss comparison</p>
+    <canvas id="lbar" style="width:100%;height:260px"></canvas>
+  </div>
+
+  <!-- ACTIONS TAB -->
+  <div id="tab-actions" class="card" style="display:none">
+    <p class="section-title">Switch action sequence</p>
+    <div class="tw"><table>
+      <thead><tr>
+        <th>#</th><th>Action</th>
+        <th>Loss after (kW)</th><th>Step reduction</th><th>Reward</th>
+      </tr></thead>
+      <tbody id="atbody"></tbody>
+    </table></div>
+  </div>
+
+  <!-- COST TAB -->
+  <div id="tab-cost" class="card" style="display:none">
+    <div class="row2">
+      <div>
+        <p class="section-title">Network &amp; solver metrics</p>
+        <div class="tw"><table><tbody id="cx1"></tbody></table></div>
+      </div>
+      <div>
+        <p class="section-title">Quality &amp; audit</p>
+        <div class="tw"><table><tbody id="cx2"></tbody></table></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ATTRIBUTION TAB -->
+  <div id="tab-attr" class="card" style="display:none">
+    <p class="section-title">Expert routing attribution</p>
+    <p class="hint" style="margin-bottom:.7rem">
+      Gradient sensitivity of each loop expert to input features (ALG 19).
+      Only meaningful with a trained checkpoint.
+    </p>
+    <div id="attr-body"></div>
+    <p id="attr-ent" class="hint" style="margin-top:.6rem"></p>
+  </div>
+
+</div><!-- /results -->
+</div><!-- /wrap -->
+
+<div id="tip"></div>
+
 <script>
-  const form = document.getElementById("upload-form");
-  const status = document.getElementById("status");
-  form.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const fd = new FormData();
-    for (const f of document.getElementById("files").files) fd.append("files", f);
-    fd.append("spec", JSON.stringify({ mode: "zero_shot", band: [0.95, 1.05], budget: 100, seed: 0 }));
-    const res = await fetch("/jobs", { method: "POST", body: fd });
-    if (!res.ok) { status.textContent = "Upload rejected: " + (await res.text()); return; }
-    const { job_id } = await res.json();
-    status.textContent = "Queued: " + job_id;
-    const timer = setInterval(async () => {
-      const job = await (await fetch("/jobs/" + job_id)).json();
-      status.textContent = job.status + (job.stage ? " — " + job.stage : "");
-      if (job.status === "done" || job.status === "failed") {
-        clearInterval(timer);
-        if (job.status === "done") {
-          const report = await (await fetch("/jobs/" + job_id + "/report")).json();
-          renderReport(report);
+// =====================================================================
+// GLOBALS
+// =====================================================================
+let jobId=null, pollTmr=null, RPT=null;
+let NS=1, NOX=0, NOY=0, NDrag=false, NDX=0, NDY=0, showAfter=true;
+const STAGES=["validating","building_graph","baseline_solve",
+              "loading_policy","solving","auditing","reporting"];
+
+// =====================================================================
+// UPLOAD + POLL
+// =====================================================================
+document.getElementById("uform").addEventListener("submit",async e=>{
+  e.preventDefault();
+  if(pollTmr) clearInterval(pollTmr);
+  document.getElementById("results").style.display="none";
+  document.getElementById("btn-json").disabled=
+  document.getElementById("btn-csv").disabled=true;
+  RPT=null;
+
+  const fd=new FormData();
+  for(const f of document.getElementById("files").files) fd.append("files",f);
+  fd.append("spec",JSON.stringify({mode:"zero_shot",band:[0.95,1.05],budget:100,seed:0}));
+  setSt("uploading","Uploading files…"); setPB(10);
+
+  let res;
+  try{ res=await fetch("/jobs",{method:"POST",body:fd}); }
+  catch(err){ setSt("failed","Network error: "+err.message); return; }
+  if(!res.ok){
+    const j=await res.json().catch(()=>({detail:res.statusText}));
+    setSt("failed","Rejected: "+(j.detail||res.statusText)); return;
+  }
+  const {job_id}=await res.json();
+  jobId=job_id; setSt("queued","Job "+job_id); setPB(20);
+
+  pollTmr=setInterval(async()=>{
+    try{
+      const j=await (await fetch("/jobs/"+job_id)).json();
+      setSt(j.status,j.stage||j.status);
+      setPB(STAGES.indexOf(j.stage)>=0?20+Math.round((STAGES.indexOf(j.stage)+1)/STAGES.length*70):35);
+      if(j.status==="done"){
+        clearInterval(pollTmr); setPB(100);
+        const r=await (await fetch("/jobs/"+job_id+"/report")).json();
+        RPT=r; renderAll(r);
+        document.getElementById("btn-json").disabled=
+        document.getElementById("btn-csv").disabled=false;
+      } else if(j.status==="failed"){
+        clearInterval(pollTmr); setPB(100);
+        setSt("failed","Failed: "+(j.reason||"unknown error"));
+      }
+    }catch(_){}
+  },2000);
+});
+
+document.getElementById("btn-json").onclick=()=>jobId&&window.open("/jobs/"+jobId+"/report/export?format=json");
+document.getElementById("btn-csv" ).onclick=()=>jobId&&window.open("/jobs/"+jobId+"/report/export?format=csv");
+
+// =====================================================================
+// TABS
+// =====================================================================
+document.getElementById("tabs").addEventListener("click",e=>{
+  const btn=e.target.closest(".tab"); if(!btn) return;
+  document.querySelectorAll(".tab").forEach(t=>t.classList.remove("on"));
+  btn.classList.add("on");
+  ["network","voltage","loss","actions","cost","attr"].forEach(id=>{
+    const el=document.getElementById("tab-"+id);
+    if(el) el.style.display = id===btn.dataset.t?"block":"none";
+  });
+  if(!RPT) return;
+  if(btn.dataset.t==="voltage") drawVoltage(RPT.voltage_profile);
+  if(btn.dataset.t==="loss")    drawLoss(RPT);
+  if(btn.dataset.t==="network") drawNet(RPT.network_graph);
+});
+
+// =====================================================================
+// RENDER ALL after job done
+// =====================================================================
+function renderAll(r){
+  document.getElementById("results").style.display="block";
+  document.getElementById("noop").style.display=r.no_op?"block":"none";
+
+  // metric cards
+  const cards=r.metric_cards||[];
+  document.getElementById("mg").innerHTML=cards.map(c=>
+    `<div class="mc${c.highlight?" hi":""}${c.warn?" wa":""}">
+      <h4>${c.label}</h4>
+      <div class="val">${c.value}</div>
+      <div class="sub">${c.sub||""}</div>
+    </div>`).join("");
+
+  renderActions(r);
+  renderCost(r);
+  renderAttr(r);
+  drawNet(r.network_graph);       // default active tab
+
+  document.getElementById("results").scrollIntoView({behavior:"smooth",block:"start"});
+}
+
+// =====================================================================
+// NETWORK GRAPH
+// =====================================================================
+function drawNet(ng){
+  if(!ng||!ng.nodes||!ng.nodes.length) return;
+  const canvas=document.getElementById("net-canvas");
+  const W=canvas.parentElement.offsetWidth||700, H=490;
+  const dpr=Math.min(devicePixelRatio,2);
+  canvas.width=W*dpr; canvas.height=H*dpr;
+  canvas.style.width=W+"px"; canvas.style.height=H+"px";
+  const ctx=canvas.getContext("2d");
+  ctx.scale(dpr,dpr);
+
+  function proj(nx,ny){
+    const sc=Math.min(W,H)*0.42*NS;
+    return [W/2+NOX+nx*sc, H/2+NOY-ny*sc];
+  }
+
+  function draw(){
+    ctx.clearRect(0,0,W,H);
+
+    // ---- edges
+    ng.edges.forEach(e=>{
+      const sn=ng.nodes[e.source], dn=ng.nodes[e.dest];
+      if(!sn||!dn) return;
+      const [x1,y1]=proj(sn.x,sn.y), [x2,y2]=proj(dn.x,dn.y);
+      const stat=showAfter?e.status_after:e.status_before;
+      ctx.lineWidth = e.changed?3:1.5;
+      ctx.setLineDash(stat===0?[6,4]:[]);
+      if(e.changed&&e.status_after===1&&e.status_before===0){
+        ctx.strokeStyle="#16a34a";   // newly closed
+      } else if(e.changed&&e.status_after===0&&e.status_before===1){
+        ctx.strokeStyle="#ef4444";   // newly opened
+      } else if(stat===1){
+        ctx.strokeStyle="#1e40af";   // normal closed
+      } else {
+        ctx.strokeStyle="#cbd5e1";   // open/tie
+      }
+      ctx.beginPath(); ctx.moveTo(x1,y1); ctx.lineTo(x2,y2); ctx.stroke();
+      ctx.setLineDash([]);
+
+      // mid-label for changed edges
+      if(e.changed&&NS>1.2){
+        const mx=(x1+x2)/2, my=(y1+y2)/2;
+        ctx.fillStyle="#fff"; ctx.beginPath();
+        ctx.arc(mx,my,8,0,2*Math.PI); ctx.fill();
+        ctx.font="bold 9px system-ui"; ctx.textAlign="center";
+        ctx.textBaseline="middle";
+        ctx.fillStyle=e.status_after===1?"#16a34a":"#ef4444";
+        ctx.fillText(e.status_after===1?"C":"O",mx,my);
+      }
+    });
+
+    // ---- nodes
+    ng.nodes.forEach(n=>{
+      const [px,py]=proj(n.x,n.y);
+      const vAfter=showAfter?n.below_band_after:n.below_band_before;
+      const wasLow=n.below_band_before, nowOk=!n.below_band_after;
+      const r=n.is_slack?10:5.5;
+      // shadow on key nodes
+      if(n.is_slack||wasLow){
+        ctx.beginPath(); ctx.arc(px,py,r+3,0,2*Math.PI);
+        ctx.fillStyle=n.is_slack?"rgba(59,130,246,.18)":"rgba(239,68,68,.12)";
+        ctx.fill();
+      }
+      ctx.beginPath(); ctx.arc(px,py,r,0,2*Math.PI);
+      ctx.fillStyle = n.is_slack  ? "#3b82f6"
+                    : vAfter      ? "#fbbf24"
+                    : wasLow&&nowOk&&showAfter ? "#16a34a"
+                    : "#475569";
+      ctx.fill();
+      ctx.strokeStyle="#fff"; ctx.lineWidth=1.8; ctx.stroke();
+
+      // bus label (visible at zoom > 1.5)
+      if(NS>1.5){
+        ctx.font=`${Math.min(11,8*NS)}px system-ui`;
+        ctx.fillStyle="#1e293b"; ctx.textAlign="center";
+        ctx.textBaseline="bottom";
+        ctx.fillText(n.label,px,py-r-2);
+      }
+    });
+  }
+
+  draw();
+
+  // zoom + pan controls
+  document.getElementById("zin" ).onclick=()=>{ NS=Math.min(NS*1.3,10); draw(); };
+  document.getElementById("zout").onclick=()=>{ NS=Math.max(NS/1.3,.25); draw(); };
+  document.getElementById("zfit").onclick=()=>{ NS=1;NOX=0;NOY=0; draw(); };
+  document.getElementById("chk-after").onchange=function(){ showAfter=this.checked; draw(); };
+
+  // drag to pan
+  canvas.onmousedown=ev=>{ NDrag=true; NDX=ev.clientX-NOX; NDY=ev.clientY-NOY; };
+  window.addEventListener("mousemove",ev=>{ if(!NDrag) return; NOX=ev.clientX-NDX; NOY=ev.clientY-NDY; draw(); });
+  window.addEventListener("mouseup",()=>NDrag=false);
+  canvas.addEventListener("wheel",ev=>{ ev.preventDefault(); NS=Math.min(Math.max(NS*(ev.deltaY<0?1.13:.88),.25),10); draw(); },{passive:false});
+
+  // hover tooltip
+  const tip=document.getElementById("tip");
+  canvas.addEventListener("mousemove",ev=>{
+    const rect=canvas.getBoundingClientRect();
+    const mx=ev.clientX-rect.left, my=ev.clientY-rect.top;
+    let found=false;
+
+    for(const n of ng.nodes){
+      const [px,py]=proj(n.x,n.y);
+      if(Math.hypot(mx-px,my-py)<12){
+        const v=showAfter?n.v_after:n.v_before;
+        tip.style.display="block";
+        tip.style.left=(ev.clientX+16)+"px";
+        tip.style.top =(ev.clientY-10)+"px";
+        tip.innerHTML=
+          `<strong>Bus ${n.label}</strong>${n.is_slack?" <em>(slack)</em>":""}<br>`+
+          `V = <strong>${v.toFixed(4)} pu</strong><br>`+
+          `Load = ${n.load_kw} kW`+
+          ((showAfter&&n.below_band_after)
+            ?"<br><span style='color:#fbbf24'>&#9888; below 0.95 pu</span>":"");
+        found=true; break;
+      }
+    }
+    if(!found){
+      for(const e of ng.edges){
+        const sn=ng.nodes[e.source], dn=ng.nodes[e.dest];
+        if(!sn||!dn) continue;
+        const [x1,y1]=proj(sn.x,sn.y), [x2,y2]=proj(dn.x,dn.y);
+        const len=Math.hypot(x2-x1,y2-y1); if(len<1) continue;
+        const d=Math.abs((y2-y1)*mx-(x2-x1)*my+x2*y1-y2*x1)/len;
+        const along=((mx-x1)*(x2-x1)+(my-y1)*(y2-y1))/len**2;
+        if(d<9&&along>0&&along<1){
+          const stat=showAfter?e.status_after:e.status_before;
+          tip.style.display="block";
+          tip.style.left=(ev.clientX+16)+"px";
+          tip.style.top =(ev.clientY-10)+"px";
+          tip.innerHTML=
+            `<strong>Branch ${e.label}</strong><br>`+
+            `r = ${e.r_ohm} &#937;&nbsp; x = ${e.x_ohm} &#937;<br>`+
+            `Status: <strong>${stat?"closed":"open"}</strong>`+
+            (e.is_tie?"<br><em>tie switch</em>":"")+
+            (e.changed?"<br><span style='color:#f59e0b'>&#9889; switched in this step</span>":"");
+          found=true; break;
         }
       }
-    }, 2000);
+    }
+    if(!found) tip.style.display="none";
   });
-  function renderReport(r) {
-    const el = document.getElementById("report");
-    el.innerHTML =
-      "<div class=\"grid\">" +
-      "<div class=\"card\"><h3>Loss before</h3><p>" + (r.before ? r.before.P_loss_kw : "—") + " kW</p></div>" +
-      "<div class=\"card\"><h3>Loss after</h3><p>" + (r.after ? r.after.P_loss_kw : "—") + " kW</p></div>" +
-      "<div class=\"card\"><h3>v_min after</h3><p>" + (r.after ? r.after.v_min : "—") + " pu</p></div>" +
-      "<div class=\"card\"><h3>Band fraction</h3><p>" + (r.after ? r.after.band_frac : "—") + "</p></div>" +
-      "<div class=\"card\"><h3>Gap (" + (r.gap_label || "—") + ")</h3><p>" + (r.gap || "—") + "</p></div>" +
-      "<div class=\"card\"><h3>Switch ops</h3><p>" + (r.actions ? r.actions.length : 0) + "</p></div>" +
-      "</div>" +
-      "<h3>Actions</h3>" +
-      "<table><tbody>" + (r.actions || []).map(function(a) { return "<tr><td>" + a.describe + "</td></tr>"; }).join("") + "</tbody></table>";
+  canvas.addEventListener("mouseleave",()=>tip.style.display="none");
+}
+
+// =====================================================================
+// VOLTAGE PROFILE
+// =====================================================================
+function drawVoltage(vp){
+  if(!vp||!vp.before||!vp.before.length) return;
+  const canvas=document.getElementById("vchart");
+  const W=canvas.parentElement.offsetWidth||700, H=280;
+  const dpr=Math.min(devicePixelRatio,2);
+  canvas.width=W*dpr; canvas.height=H*dpr;
+  canvas.style.width=W+"px"; canvas.style.height=H+"px";
+  const ctx=canvas.getContext("2d");
+  ctx.scale(dpr,dpr);
+
+  const P={l:48,r:12,t:18,b:40};
+  const iw=W-P.l-P.r, ih=H-P.t-P.b;
+  const N=vp.before.length;
+  const all=[...vp.before,...vp.after];
+  const minV=Math.min(...all,0.88), maxV=Math.max(...all,1.07);
+  const px=i=>P.l+i/(N-1)*iw;
+  const py=v=>P.t+ih*(1-(v-minV)/(maxV-minV));
+
+  ctx.fillStyle="#fff"; ctx.fillRect(0,0,W,H);
+
+  // band fill
+  ctx.fillStyle="rgba(22,163,74,.07)";
+  ctx.fillRect(P.l,py(1.05),iw,py(0.95)-py(1.05));
+
+  // column highlights
+  const bw=Math.max(2,(iw/(N-1))*.8);
+  (vp.improved||[]).forEach(i=>{
+    ctx.fillStyle="rgba(22,163,74,.14)";
+    ctx.fillRect(px(i)-bw/2,P.t,bw,ih);
+  });
+  (vp.still_low||[]).forEach(i=>{
+    ctx.fillStyle="rgba(239,68,68,.11)";
+    ctx.fillRect(px(i)-bw/2,P.t,bw,ih);
+  });
+
+  // y grid + labels
+  [0.88,0.90,0.92,0.95,0.97,1.00,1.02,1.05].forEach(v=>{
+    if(v<minV||v>maxV) return;
+    ctx.strokeStyle="#f1f5f9"; ctx.lineWidth=.7;
+    ctx.beginPath(); ctx.moveTo(P.l,py(v)); ctx.lineTo(P.l+iw,py(v)); ctx.stroke();
+    ctx.fillStyle="#9ca3af"; ctx.font="10px system-ui"; ctx.textAlign="right";
+    ctx.fillText(v.toFixed(2),P.l-4,py(v)+3.5);
+  });
+
+  // band lines
+  ctx.strokeStyle="#ef4444"; ctx.lineWidth=1; ctx.setLineDash([4,3]);
+  [0.95,1.05].forEach(v=>{
+    if(v<minV||v>maxV) return;
+    ctx.beginPath(); ctx.moveTo(P.l,py(v)); ctx.lineTo(P.l+iw,py(v)); ctx.stroke();
+  });
+  ctx.setLineDash([]);
+
+  // before line
+  ctx.strokeStyle="#93c5fd"; ctx.lineWidth=1.5; ctx.setLineDash([5,3]);
+  ctx.beginPath();
+  vp.before.forEach((v,i)=>i?ctx.lineTo(px(i),py(v)):ctx.moveTo(px(i),py(v)));
+  ctx.stroke(); ctx.setLineDash([]);
+
+  // after line
+  ctx.strokeStyle="#16a34a"; ctx.lineWidth=2.2;
+  ctx.beginPath();
+  vp.after.forEach((v,i)=>i?ctx.lineTo(px(i),py(v)):ctx.moveTo(px(i),py(v)));
+  ctx.stroke();
+
+  // dots for notable buses
+  (vp.improved||[]).forEach(i=>{
+    ctx.beginPath(); ctx.arc(px(i),py(vp.after[i]),3.8,0,2*Math.PI);
+    ctx.fillStyle="#16a34a"; ctx.fill();
+  });
+  (vp.still_low||[]).forEach(i=>{
+    ctx.beginPath(); ctx.arc(px(i),py(vp.after[i]),4,0,2*Math.PI);
+    ctx.fillStyle="#ef4444"; ctx.fill();
+    ctx.strokeStyle="#fff"; ctx.lineWidth=1; ctx.stroke();
+  });
+
+  // x axis ticks
+  ctx.fillStyle="#9ca3af"; ctx.font="10px system-ui"; ctx.textAlign="center";
+  const step=Math.ceil(N/10);
+  for(let i=0;i<N;i+=step){
+    ctx.fillText(vp.labels[i],px(i),H-P.b+14);
+    ctx.strokeStyle="#e2e6ea"; ctx.lineWidth=.5;
+    ctx.beginPath(); ctx.moveTo(px(i),P.t+ih); ctx.lineTo(px(i),P.t+ih+4); ctx.stroke();
   }
+  ctx.fillText("Bus ID",P.l+iw/2,H-6);
+
+  // y axis label
+  ctx.save(); ctx.translate(12,P.t+ih/2); ctx.rotate(-Math.PI/2);
+  ctx.textAlign="center"; ctx.fillStyle="#9ca3af";
+  ctx.fillText("Voltage (pu)",0,0); ctx.restore();
+
+  // mini legend
+  ctx.font="11px system-ui"; ctx.textAlign="left";
+  ctx.strokeStyle="#93c5fd"; ctx.lineWidth=1.5; ctx.setLineDash([4,2]);
+  ctx.beginPath(); ctx.moveTo(P.l+4,16); ctx.lineTo(P.l+20,16); ctx.stroke();
+  ctx.setLineDash([]); ctx.fillStyle="#374151"; ctx.fillText("Before",P.l+23,19);
+  ctx.strokeStyle="#16a34a"; ctx.lineWidth=2.2;
+  ctx.beginPath(); ctx.moveTo(P.l+72,16); ctx.lineTo(P.l+88,16); ctx.stroke();
+  ctx.fillText("After",P.l+91,19);
+}
+
+// =====================================================================
+// LOSS BAR CHART
+// =====================================================================
+function drawLoss(r){
+  const canvas=document.getElementById("lbar");
+  const W=canvas.parentElement.offsetWidth||500, H=260;
+  const dpr=Math.min(devicePixelRatio,2);
+  canvas.width=W*dpr; canvas.height=H*dpr;
+  canvas.style.width=W+"px"; canvas.style.height=H+"px";
+  const ctx=canvas.getContext("2d");
+  ctx.scale(dpr,dpr);
+
+  const bars=[
+    {label:"Before",    value:r.before.P_loss_kw,                     color:"#ef4444",pale:"#fee2e2"},
+    {label:"After",     value:r.after.P_loss_kw,                      color:"#16a34a",pale:"#d1fae5"},
+  ];
+  if(r.ref_loss_kw!=null) bars.push(
+    {label:"Reference", value:parseFloat(r.ref_loss_kw),               color:"#f59e0b",pale:"#fef3c7"});
+
+  const P={l:60,r:20,t:28,b:46};
+  const iw=W-P.l-P.r, ih=H-P.t-P.b;
+  const maxV=Math.max(...bars.map(b=>b.value))*1.12;
+  const bw=Math.min(90, iw/bars.length*.55);
+  const gap=(iw-bw*bars.length)/(bars.length+1);
+
+  ctx.fillStyle="#fff"; ctx.fillRect(0,0,W,H);
+
+  // y grid
+  for(let t=0;t<=4;t++){
+    const v=maxV*t/4, y=P.t+ih-ih*(v/maxV);
+    ctx.strokeStyle="#f1f5f9"; ctx.lineWidth=.7;
+    ctx.beginPath(); ctx.moveTo(P.l,y); ctx.lineTo(P.l+iw,y); ctx.stroke();
+    ctx.fillStyle="#9ca3af"; ctx.font="10px system-ui"; ctx.textAlign="right";
+    ctx.fillText(v.toFixed(0),P.l-5,y+3.5);
+  }
+  // axis lines
+  ctx.strokeStyle="#e2e6ea"; ctx.lineWidth=1;
+  ctx.beginPath(); ctx.moveTo(P.l,P.t); ctx.lineTo(P.l,P.t+ih); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(P.l,P.t+ih); ctx.lineTo(P.l+iw,P.t+ih); ctx.stroke();
+
+  bars.forEach((b,i)=>{
+    const x=P.l+gap*(i+1)+bw*i;
+    const bh=Math.max(2,ih*(b.value/maxV));
+    const y=P.t+ih-bh;
+
+    // pale fill
+    ctx.fillStyle=b.pale;
+    ctx.fillRect(x,y,bw,bh);
+    // top cap
+    ctx.fillStyle=b.color;
+    ctx.fillRect(x,y,bw,5);
+    // dashed outline
+    ctx.strokeStyle=b.color+"88"; ctx.lineWidth=1; ctx.setLineDash([3,2]);
+    ctx.strokeRect(x,y,bw,bh);
+    ctx.setLineDash([]);
+
+    // value label above bar
+    ctx.font="bold 12px system-ui"; ctx.textAlign="center";
+    ctx.fillStyle="#1e293b";
+    ctx.fillText(b.value.toFixed(1)+" kW", x+bw/2, y-8);
+
+    // x label
+    ctx.font="11px system-ui"; ctx.fillStyle="#6b7280";
+    ctx.fillText(b.label, x+bw/2, P.t+ih+18);
+  });
+
+  // y-axis label
+  ctx.save(); ctx.translate(12, P.t+ih/2); ctx.rotate(-Math.PI/2);
+  ctx.textAlign="center"; ctx.fillStyle="#9ca3af"; ctx.font="11px system-ui";
+  ctx.fillText("Active power loss (kW)",0,0); ctx.restore();
+
+  // reduction annotation between Before and After bars
+  if(bars.length>=2){
+    const reduction=((r.before.P_loss_kw-r.after.P_loss_kw)/r.before.P_loss_kw*100);
+    const x1=P.l+gap+bw/2, x2=P.l+gap*2+bw+bw/2;
+    const y1=P.t+ih-ih*(r.before.P_loss_kw/maxV);
+    const y2=P.t+ih-ih*(r.after.P_loss_kw/maxV);
+    ctx.strokeStyle="#16a34a44"; ctx.lineWidth=1.5; ctx.setLineDash([3,2]);
+    ctx.beginPath(); ctx.moveTo(x1,y1); ctx.lineTo(x2,y2); ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.font="bold 12px system-ui"; ctx.textAlign="center";
+    ctx.fillStyle=reduction>=0?"#16a34a":"#ef4444";
+    ctx.fillText((reduction>=0?"▼ ":"")+Math.abs(reduction).toFixed(1)+"%",
+                 (x1+x2)/2, Math.min(y1,y2)-10);
+  }
+}
+
+// =====================================================================
+// ACTIONS TABLE
+// =====================================================================
+function renderActions(r){
+  const tb=document.getElementById("atbody");
+  if(!r.actions||!r.actions.length){
+    tb.innerHTML="<tr><td colspan='5' class='hint'>No switch operations.</td></tr>"; return;
+  }
+  const baseLoss=r.before.P_loss_kw;
+  tb.innerHTML=r.actions.map((a,i)=>{
+    const prev=i===0?baseLoss:r.actions[i-1].P_loss_kw_after;
+    const red=((prev-a.P_loss_kw_after)/baseLoss*100).toFixed(1);
+    const rClass=a.reward>=0?"ok":"dk";
+    return `<tr>
+      <td><span class="step-badge">${a.step}</span></td>
+      <td>${a.describe}</td>
+      <td>${a.P_loss_kw_after.toFixed(2)}</td>
+      <td>${red}%</td>
+      <td class="${rClass}">${a.reward>=0?"+":""}${a.reward.toFixed(4)}</td>
+    </tr>`;
+  }).join("");
+}
+
+// =====================================================================
+// COST / COMPLEXITY TABLE
+// =====================================================================
+function renderCost(r){
+  const cx=r.complexity||{};
+  const gl=r.gap_label||"—";
+  const glc=gl==="exact"?"lbl-exact":gl==="heuristic"?"lbl-heuristic":"lbl-refused";
+  document.getElementById("cx1").innerHTML=[
+    ["Buses (N)",          cx.n_nodes??r.network_graph?.meta?.n_buses??"-"],
+    ["Branches (E)",       cx.n_edges??"-"],
+    ["Tie switches (K)",   cx.n_ties??r.network_graph?.meta?.n_ties??"-"],
+    ["Solver calls",       cx.solver_calls??"-"],
+    ["Wall time",          cx.wall_s!=null?cx.wall_s.toFixed(3)+" s":"-"],
+    ["Mode",               r.mode],
+  ].map(([k,v])=>`<tr><td class="hint">${k}</td><td>${v}</td></tr>`).join("");
+
+  document.getElementById("cx2").innerHTML=[
+    ["Gap label",    `<span class="${glc}">${gl}</span>`],
+    ["Gap to ref",   r.gap!=null?(r.gap*100).toFixed(2)+"%":"-"],
+    ["Ref loss",     r.ref_loss_kw!=null?parseFloat(r.ref_loss_kw).toFixed(2)+" kW":"-"],
+    ["Switch ops",   r.after?.switch_ops??"-"],
+    ["Tier reached", r.tier_reached??1],
+    ["Head re-init", r.head_reinit?"yes":"no"],
+  ].map(([k,v])=>`<tr><td class="hint">${k}</td><td>${v}</td></tr>`).join("");
+}
+
+// =====================================================================
+// ATTRIBUTION
+// =====================================================================
+function renderAttr(r){
+  const ab=document.getElementById("attr-body");
+  const attr=r.attribution||{};
+  if(!attr.experts||!attr.experts.length){
+    ab.innerHTML="<p class='hint'>Attribution not available (no trained policy checkpoint).</p>";
+    return;
+  }
+  const maxG=Math.max(...attr.experts.map(e=>e.gate_mean||0),0.001);
+  ab.innerHTML=attr.experts.map(ex=>{
+    const w=Math.round((ex.gate_mean/maxG)*220);
+    const flag=ex.flagged
+      ?`<span style="color:var(--warn);font-size:.75rem"> &#9888; ${ex.flag_reason||"low data"}</span>`:"";
+    return `<div class="abar-wrap">
+      <span style="min-width:65px;font-size:.82rem;color:var(--muted)">Expert ${ex.k}</span>
+      <div class="abar" style="width:${w}px"></div>
+      <span style="font-size:.8rem">${ex.gate_mean.toFixed(3)} (${ex.steps} steps)</span>
+      ${flag}
+    </div>`;
+  }).join("")+
+  (attr.top_features?.length
+    ?`<p class="hint" style="margin:.75rem 0 .2rem">Top input features:</p>`+
+      attr.top_features.slice(0,4).map(([n,v])=>
+        `<span style="margin-right:.5rem;font-size:.82rem"><strong>${n}</strong> ${v.toFixed(5)}</span>`
+      ).join("")
+    :"");
+  document.getElementById("attr-ent").textContent=
+    attr.gate_entropy_mean!=null
+      ?"Gate entropy: "+attr.gate_entropy_mean.toFixed(4)+
+        " (std "+attr.gate_entropy_std.toFixed(4)+")" : "";
+}
+
+// =====================================================================
+// STATUS / PROGRESS HELPERS
+// =====================================================================
+function setSt(state,text){
+  const sw=document.getElementById("sw");
+  const cls=state==="queued"||state==="uploading"?"bq":
+             state==="done"?"bd":state==="failed"?"bf":"br";
+  const anim=state==="running"||STAGES.includes(state)?" blink":"";
+  sw.innerHTML=`<span class="badge ${cls}${anim}">${state}</span>
+    <span style="font-size:.85rem;margin-left:.4rem;color:var(--muted)">${text}</span>`;
+}
+function setPB(pct){
+  document.getElementById("pb").style.width=pct+"%";
+  document.querySelector(".prog-wrap").style.display="block";
+}
+
+// resize redraw
+let _rt;
+window.addEventListener("resize",()=>{
+  clearTimeout(_rt);
+  _rt=setTimeout(()=>{
+    if(!RPT) return;
+    const t=document.querySelector(".tab.on")?.dataset?.t;
+    if(t==="network") drawNet(RPT.network_graph);
+    if(t==="voltage") drawVoltage(RPT.voltage_profile);
+    if(t==="loss")    drawLoss(RPT);
+  },200);
+});
 </script>
 </body>
 </html>

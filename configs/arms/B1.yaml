@@ -1,15 +1,25 @@
-﻿# Arm B1
+﻿# Arm B1: flat MLP, dense head, DQN (value-based RL competition, structure-free)
+# Question: how does DQN compare to PPO without structural inductive bias?
 encoder: flat
-experts: none
 policy_head: dense
-coupling_mask: off
-replay: inherent
-value_heads: single
 algorithm: dqn
-# Ablation arm: identical budgets, identical frozen evaluation, >=5 seeds (ALG 28, Appendix B).
+experts: none
+coupling_mask: off
+value_heads: single
+replay: inherent
+bc_warmstart: false
+d_model: 32
+n_layers: 2
+
 budget:
   env_steps: 500000
   eval_budget: 100
   seeds: [0, 1, 2, 3, 4]
+  eval_every_steps: 50000
 networks: [ieee33, ieee69]
 curriculum: standard
+reward_weights:
+  w_loss: 1.0
+  w_vmin: 5.0
+  w_band: 0.5
+  c_switch: 0.01

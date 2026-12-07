@@ -1,15 +1,25 @@
-﻿# Arm A3
+﻿# Arm A3 (PROPOSAL): GNN encoder, loop-gated MoE, PPO
+# Question: does loop-based expert routing add measurable value? (the publishable claim)
 encoder: gnn
-experts: n_tie
 policy_head: loop_gate_moe
-coupling_mask: on
-replay: ppo+persistent
-value_heads: multi_objective
 algorithm: ppo
-# Ablation arm: identical budgets, identical frozen evaluation, >=5 seeds (ALG 28, Appendix B).
+experts: n_tie
+coupling_mask: on
+value_heads: multi_objective
+replay: ppo_plus_persistent
+bc_warmstart: true
+d_model: 32
+n_layers: 2
+
 budget:
   env_steps: 500000
   eval_budget: 100
   seeds: [0, 1, 2, 3, 4]
+  eval_every_steps: 50000
 networks: [ieee33, ieee69]
 curriculum: standard
+reward_weights:
+  w_loss: 1.0
+  w_vmin: 5.0
+  w_band: 0.5
+  c_switch: 0.01

@@ -1,4 +1,17 @@
-# ALG 27. Compose topology: API service, four durable volumes, one port.
+# ALG 27: Compose topology — API service, four durable volumes, one port.
+#
+# Usage:
+#   CPU:  docker compose up -d
+#   GPU:  VARIANT=gpu docker compose --profile gpu up -d
+#
+# Workflow:
+#   Start:    docker compose up -d           # UI at http://localhost:8000
+#   Train:    docker compose run api python -m dnr.cli train --arm A3 --iters 200
+#   Bench:    docker compose run api python -m dnr.cli bench
+#   Validate: docker compose run api python -m dnr.cli validate data/ieee33
+#   Upgrade:  docker compose pull && docker compose up -d   # volumes keep state
+#   Backup:   tar -czf backup.tar.gz data checkpoints reports uploads
+
 services:
   api:
     build:
@@ -7,16 +20,39 @@ services:
         VARIANT: ${VARIANT:-cpu}
     image: dnr-system:${VARIANT:-cpu}
     ports:
-      - "8000:8000"
+      - "${DNR_PORT:-8000}:8000"
     volumes:
       - ./data:/app/data
       - ./checkpoints:/app/checkpoints
       - ./reports:/app/reports
       - ./uploads:/app/uploads
     environment:
-      DNR_BAND: "0.95-1.05"
-      DNR_SOLVER: bfs
-      DNR_DEVICE: cpu
-    # gpu profile: add
-    #   deploy: { resources: { reservations: { devices: [{ driver: nvidia, count: 1, capabilities: [gpu] }] } } }
-    #   environment: DNR_DEVICE=cuda
+      DNR_BAND:   "${DNR_BAND:-0.95-1.05}"
+      DNR_SOLVER: "${DNR_SOLVER:-bfs}"
+      DNR_DEVICE: "${DNR_DEVICE:-cpu}"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c",
+             "import urllib.request; urllib.request.urlopen('http://localhost:8000/')"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+
+  # GPU profile — activate with: docker compose --profile gpu up -d
+  api-gpu:
+    extends: api
+    profiles: ["gpu"]
+    image: dnr-system:gpu
+    build:
+      args:
+        VARIANT: gpu
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    environment:
+      DNR_DEVICE: cuda
