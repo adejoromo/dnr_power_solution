@@ -34,12 +34,65 @@ FROZEN_SUITE = {
         {"network": "ieee33", "profile_scale": 1.50, "seed": 11},
     ],
     "transfer": [
-        # ieee69 entries added once that fixture is populated
+        # ieee69: 69 buses, K=5, official Baran-Wu feeder data
+        # (low reconfiguration headroom - a size/transfer probe, not a
+        # quality benchmark; the 33-bus carries the quality claim)
+        {"network": "ieee69", "profile_scale": 1.00, "seed": 20},
+        {"network": "ieee69", "profile_scale": 0.75, "seed": 21},
     ],
     "reference": [
         {"network": "ieee33", "profile_scale": 1.00, "seed": 42},
     ],
 }
+
+
+def build_reference_map(env_factory, budget: int = 2000,
+                        networks: tuple = ("ieee33", "ieee69")) -> dict:
+    """SA reference losses per network - the honest yardstick (C20).
+
+    Cached on disk (reports/reference_map.json) keyed by network, so the
+    expensive SA only runs once per network.
+    """
+    import json as _json
+    from dnr.audit.heuristic_ref import branch_exchange_sa
+    from dnr.schema.loops import find_fundamental_loops
+
+    cache_path = EVAL_LOG_PATH.parent / "reference_map.json"
+    cache: dict = {}
+    if cache_path.exists():
+        try:
+            cache = _json.loads(cache_path.read_text(encoding="utf-8"))
+        except Exception:
+            cache = {}
+
+    map_: dict[str, float] = {}
+    dirty = False
+    for net in networks:
+        if net in cache:
+            map_[f"{net}:1.0"] = cache[net]
+            continue
+        try:
+            env = env_factory(net, 1.0, 0)
+            g = env.g0
+            loops = find_fundamental_loops(g)
+            res = branch_exchange_sa(g, loops, budget=budget, seed=0)
+            cache[net] = res.P_loss_kw
+            dirty = True
+            map_[f"{net}:1.0"] = res.P_loss_kw
+        except Exception:
+            continue
+
+    if dirty:
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        cache_path.write_text(_json.dumps(cache, indent=2), encoding="utf-8")
+
+    # scaled scenarios reuse the scale-1.0 reference proportionally
+    out = dict(map_)
+    for k, v in map_.items():
+        net = k.split(":")[0]
+        for sc in (0.5, 0.75, 1.25, 1.5):
+            out[f"{net}:{sc}"] = v * sc
+    return out
 
 
 @dataclass
@@ -74,12 +127,17 @@ class ArchiveEntry:
 # ---------------------------------------------------------------- suite runner
 
 def run_eval_suite(policy, env_factory, reference_map: dict | None = None,
-                   policy_version: int = 0) -> list[EvalResult]:
+                   policy_version: int = 0,
+                   build_refs: bool = True) -> list[EvalResult]:
     """Run the frozen suite with a greedy policy rollout on each scenario.
 
     env_factory(network_id, profile_scale, seed) -> GraphDNREnv, already reset.
-    reference_map: {scenario_key -> reference_loss_kw} for gap computation.
+    reference_map: {scenario_key or 'network:scale' -> reference_loss_kw}.
+    When build_refs is True and no map is given, the SA reference is
+    computed per network (honest heuristic yardstick, Concept C20).
     """
+    if reference_map is None and build_refs:
+        reference_map = build_reference_map(env_factory)
     results = []
     for axis, scenarios in FROZEN_SUITE.items():
         for sc in scenarios:
@@ -94,7 +152,15 @@ def run_eval_suite(policy, env_factory, reference_map: dict | None = None,
                 feasible = env.feasible_actions()
                 if not feasible:
                     break
+                # re-init head if tie count changed (ALG 22)
+                if env.g0.n_ties != policy.K:
+                    cm = getattr(env, "coupling_mask", None)
+                    policy.reinit_heads(env.g0.n_ties,
+                                        new_coupling_mask=cm)
                 policy.set_solution(env.sol)
+                cm = getattr(env, "coupling_mask", None)
+                if cm is not None:
+                    policy.set_coupling_mask(cm)
                 a, _, _ = policy.act(obs, cycles, feasible, greedy=True)
                 r = env.step(a)
                 if not r.info.get("invalid"):
@@ -103,8 +169,12 @@ def run_eval_suite(policy, env_factory, reference_map: dict | None = None,
                 if r.done:
                     break
             wall = time.perf_counter() - t0
+            # reference lookup: exact scenario key first, then network:scale
             key = f"{sc['network']}:{sc['profile_scale']}:{sc['seed']}"
-            ref = (reference_map or {}).get(key)
+            ns_key = f"{sc['network']}:{sc['profile_scale']}"
+            ref = None
+            if reference_map:
+                ref = reference_map.get(key) or reference_map.get(ns_key)
             gap = ((env.sol.P_loss_kw - ref) / ref
                    if ref and ref > 0 else None)
             res = EvalResult(

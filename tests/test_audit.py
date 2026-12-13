@@ -72,16 +72,16 @@ def test_sa_different_seeds_explore(setup):
 def test_milp_runs_on_33bus(setup):
     tables, _, g, _ = setup
     res = milp_reference(g, tables)
-    assert res.gap_label in ("exact", "heuristic")
-    assert res.P_loss_kw < float("inf")
+    # near-exact enumeration should find a configuration better than baseline
+    assert res.gap_label == "near-exact"
+    assert res.P_loss_kw < 210.0, res.P_loss_kw   # must improve on base 202 kW
     assert np.count_nonzero(res.status) == g.n_buses - 1
 
 
 def test_milp_refuses_above_threshold(setup):
     from dnr.audit.milp_ref import SIZE_THRESHOLD
     _, _, g, _ = setup
-    # temporarily pretend the network is large
-    old_n = g.n_buses
+
     class BigGraph:
         n_buses = SIZE_THRESHOLD + 1
         n_edges = g.n_edges
@@ -99,8 +99,8 @@ def test_milp_refuses_above_threshold(setup):
 def test_audit_reference_dispatches_correctly(setup):
     tables, _, g, loops = setup
     res = audit_reference(g, tables, loops, n_buses_threshold=100)
-    # 33 buses < 100 -> MILP
-    assert res.gap_label in ("exact", "heuristic")
+    # 33 buses < 100 -> near-exact enumeration
+    assert res.gap_label in ("near-exact", "heuristic")
     assert res.P_loss_kw > 0
 
     res_sa = audit_reference(g, tables, loops, n_buses_threshold=10)

@@ -16,7 +16,7 @@ def test_run_job_produces_report():
     assert d["before"]["P_loss_kw"] > 0
     assert d["after"]["P_loss_kw"] > 0
     assert isinstance(d["actions"], list)
-    assert d["gap_label"] in ("exact", "heuristic", "refused", "none")
+    assert d["gap_label"] in ("exact", "near-exact", "heuristic", "refused", "none")
     assert d["wall_s"] > 0
 
 

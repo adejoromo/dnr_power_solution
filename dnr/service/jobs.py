@@ -14,6 +14,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+
 from dnr.audit.heuristic_ref import audit_reference
 from dnr.audit.attribution import attribution_fingerprint
 from dnr.env.graph_env import GraphDNREnv, RewardWeights
@@ -174,6 +176,116 @@ def run_job(spec: JobSpec) -> Report:
         raise
 
 
+def beam_search(g, solver, policy, baseline_sol, beam_width: int = 4,
+                topk: int = 5, max_depth: int = 8,
+                base_status=None) -> dict:
+    """ALG 21 tier 2: beam search over policy-ranked exchange sequences.
+
+    Every candidate configuration is solver-verified before entering the
+    beam. The beam keeps the `beam_width` best partial sequences by loss;
+    each expansion takes the policy's top-`topk` actions per beam state.
+    `base_status` is the pre-reconfiguration switch state to start from.
+    Returns {'sol', 'actions', 'configs_evaluated'}.
+    """
+    from dnr.env.graph_env import cycle_edges, feasible_pairs, open_ties
+    from dnr.solvers.base import topological_checks
+    import numpy as np
+
+    if base_status is None:
+        base_status = g.status.copy()
+
+    def make_obs(status, sol):
+        """Observation view for the policy: V from sol, switch from status."""
+        class _Obs:
+            pass
+        o = _Obs()
+        node = g.node_feats.copy()
+        if sol is not None and sol.V is not None:
+            node[:, 0] = np.abs(sol.V)
+        edge = g.edge_feats.copy()
+        edge[:, 2] = status
+        o.node_feats = node
+        o.edge_feats = edge
+        o.edge_index = g.edge_index
+        o.n_edges = g.n_edges
+        o.n_buses = g.n_buses
+        o.bus_pos = g.bus_pos
+        o.meta = g.meta
+        return o
+
+    def bus_pair(e):
+        return (int(g.bus_ids[int(g.edge_index[0, e])]),
+                int(g.bus_ids[int(g.edge_index[1, e])]))
+
+    # beam entries: (status, sol, actions)
+    beams = [(base_status.copy(), baseline_sol, [])]
+    best = (baseline_sol, [])
+    evaluated = 0
+
+    for depth in range(max_depth):
+        candidates = []
+        for (status, sol, actions) in beams:
+            ties = open_ties(g, status)
+            if not ties:
+                continue
+            feas = feasible_pairs(g, status)
+            if not feas:
+                continue
+            cycles = {t: cycle_edges(g, status, t) for t in ties}
+            obs = make_obs(status, sol)
+            if policy is not None:
+                policy.set_solution(sol)
+                cm = getattr(g, "_coupling_mask_cache", None)
+                if cm is not None:
+                    policy.set_coupling_mask(cm)
+                logits, _, _ = policy.forward(obs, cycles, feas)
+                order = np.argsort(-logits.detach().cpu().numpy())
+                picks = [feas[i] for i in order[:topk]]
+            else:
+                # no policy: score by 1-step solver lookahead
+                picks = feas
+            for a in picks:
+                t_e, o_e = int(a[0]), int(a[1])
+                if status[t_e] != 0 or status[o_e] != 1:
+                    continue
+                cand = status.copy()
+                cand[t_e] = 1
+                cand[o_e] = 0
+                ok, _ = topological_checks(g, cand)
+                if not ok:
+                    continue
+                csol = solver.solve(g, cand)
+                evaluated += 1
+                if not csol.converged:
+                    continue
+                from dnr.report.report import ActionRecord
+                tb = bus_pair(t_e); ob = bus_pair(o_e)
+                rec = ActionRecord(
+                    step=len(actions) + 1,
+                    describe=f"close tie {tb[0]}-{tb[1]}, "
+                             f"open branch {ob[0]}-{ob[1]}",
+                    tie_edge=t_e, open_edge=o_e,
+                    P_loss_kw_after=csol.P_loss_kw, reward=0.0)
+                candidates.append((cand, csol, actions + [rec]))
+        if not candidates:
+            break
+        # dedup by switch state, keep best by loss
+        seen: dict[bytes, tuple] = {}
+        for c in candidates:
+            key = c[0].tobytes()
+            if key not in seen or c[1].P_loss_kw < seen[key][1].P_loss_kw:
+                seen[key] = c
+        ranked = sorted(seen.values(), key=lambda c: c[1].P_loss_kw)
+        beams = ranked[:beam_width]
+        if ranked[0][1].P_loss_kw < best[0].P_loss_kw:
+            best = (ranked[0][1], ranked[0][2])
+        # stop when the whole beam stopped improving
+        if all(c[1].P_loss_kw >= baseline_sol.P_loss_kw for c in beams):
+            break
+    return {"sol": best[0], "actions": best[1],
+            "configs_evaluated": evaluated}
+
+
 def solve_with_tier_ladder(env, policy, budget: int, seed: int,
                             g) -> dict:
     """ALG 21: verified greedy (tier 1), beam search (tier 2).
@@ -183,6 +295,8 @@ def solve_with_tier_ladder(env, policy, budget: int, seed: int,
     evidence (a no-op is a success, not a failure).
     """
     actions: list[ActionRecord] = []
+    from dnr.solvers.base import topological_checks
+    base_status = g.status.copy()          # pre-reconfiguration state
 
     # ----- TIER 1: verified greedy rollout
     obs = env.observation()
@@ -194,6 +308,9 @@ def solve_with_tier_ladder(env, policy, budget: int, seed: int,
             break
         if policy is not None:
             policy.set_solution(env.sol)
+            cm = getattr(env, "coupling_mask", None)
+            if cm is not None:
+                policy.set_coupling_mask(cm)
             a, _, _ = policy.act(obs, cycles, feasible, greedy=True)
         else:
             # no policy: 1-step greedy over the solver
@@ -238,8 +355,51 @@ def solve_with_tier_ladder(env, policy, budget: int, seed: int,
     no_op = (len(actions) == 0 or
              env.sol.P_loss_kw >= env.baseline.P_loss_kw - 0.1)
 
-    return {"sol": env.sol, "actions": actions, "tier": 1,
-            "no_op": no_op, "evidence": {"steps": step}}
+    # ----- keep the solver-verified BEST configuration of the episode
+    # (ALG 21 tier 1: the greedy rollout explores; the answer is the best
+    # verified state, not the terminal one)
+    best = min(env.visited, key=lambda v: v["P_loss_kw"])
+    if best["P_loss_kw"] < getattr(env.sol, "P_loss_kw", float("inf")):
+        best_idx = env.visited.index(best)
+        status = np.array(best["status"], dtype=int)
+        env.status = status
+        env.g.status = status
+        env.sol = env.solver.solve(env.g, status)
+        actions = actions[:best_idx]      # only the actions that produced it
+        no_op = (best_idx == 0)
+
+    tier = 1
+
+    # ----- TIER 2: beam search over policy-ranked sequences
+    # closes the residual gap when tier 1's greedy path misses the optimum
+    if policy is not None and not no_op and budget >= 20:
+        from dnr.report.profiler import COUNTERS
+        bs = beam_search(g, env.solver, policy, env.baseline,
+                          beam_width=4, topk=5,
+                          max_depth=min(8, budget // 4),
+                          base_status=base_status)
+        if bs["sol"].P_loss_kw < env.sol.P_loss_kw:
+            # rebuild the switch state from the beam's action chain
+            st = base_status.copy()
+            for rec in bs["actions"]:
+                st[rec.tie_edge] = 1
+                st[rec.open_edge] = 0
+            ok, _ = topological_checks(g, st)
+            if ok:
+                bs_sol = env.solver.solve(g, st)
+                if bs_sol.converged and bs_sol.P_loss_kw < env.sol.P_loss_kw:
+                    env.status = st
+                    env.g.status = st
+                    env.sol = bs_sol
+                    actions = bs["actions"]
+                    for i, rec in enumerate(actions):
+                        rec.step = i + 1
+                    tier = 2
+
+    return {"sol": env.sol, "actions": actions, "tier": tier,
+            "no_op": no_op,
+            "evidence": {"steps": step,
+                         "best_visited_kw": best["P_loss_kw"]}}
 
 
 def _load_policy(checkpoint: str, K: int):

@@ -166,6 +166,28 @@ tr:last-child td{border:0}
     <button class="btn btn-s btn-sm" id="btn-json" disabled>&#8659; JSON</button>
     <button class="btn btn-s btn-sm" id="btn-csv"  disabled>&#8659; CSV</button>
   </form>
+  <div style="display:flex;gap:1rem;flex-wrap:wrap;align-items:center;margin-top:.55rem">
+    <label style="font-size:.82rem;color:var(--muted);display:flex;align-items:center;gap:.35rem">
+      Checkpoint
+      <input type="text" id="checkpoint" placeholder="A3_full.pt (leave blank for oracle)"
+             style="width:220px;border:1px solid var(--border);border-radius:var(--r);
+                    padding:.3rem .6rem;font-size:.82rem;background:var(--surface)">
+    </label>
+    <label style="font-size:.82rem;color:var(--muted);display:flex;align-items:center;gap:.35rem">
+      Budget
+      <input type="number" id="budget" value="100" min="5" max="500"
+             style="width:65px;border:1px solid var(--border);border-radius:var(--r);
+                    padding:.3rem .5rem;font-size:.82rem;background:var(--surface)">
+      decisions
+    </label>
+    <label style="font-size:.82rem;color:var(--muted);display:flex;align-items:center;gap:.35rem">
+      <select id="mode" style="border:1px solid var(--border);border-radius:var(--r);
+                               padding:.3rem .5rem;font-size:.82rem;background:var(--surface)">
+        <option value="zero_shot">Zero-shot (use checkpoint)</option>
+        <option value="fine_tune">Fine-tune (short PPO then solve)</option>
+      </select>
+    </label>
+  </div>
   <div id="sw" style="margin-top:.55rem;min-height:1.5rem"></div>
   <div class="prog-wrap"><div class="prog-bar" id="pb"></div></div>
 </div>
@@ -297,7 +319,12 @@ document.getElementById("uform").addEventListener("submit",async e=>{
 
   const fd=new FormData();
   for(const f of document.getElementById("files").files) fd.append("files",f);
-  fd.append("spec",JSON.stringify({mode:"zero_shot",band:[0.95,1.05],budget:100,seed:0}));
+  const ckpt   = (document.getElementById("checkpoint")?.value||"").trim();
+  const budget = parseInt(document.getElementById("budget")?.value||"100",10);
+  const mode   = document.getElementById("mode")?.value||"zero_shot";
+  fd.append("spec",JSON.stringify({
+    mode, band:[0.95,1.05], budget, seed:0, checkpoint:ckpt
+  }));
   setSt("uploading","Uploading files…"); setPB(10);
 
   let res;

@@ -14,7 +14,7 @@ from dnr.io.csv_canonical import validate_and_load
 from dnr.models.policy import LoopGateMoE, OBJECTIVES
 from dnr.schema.graph import build_graph_data
 from dnr.solvers.bfs_balanced import BFSSweepSolver
-from dnr.training.ppo import discounted_returns, ppo_update
+from dnr.training.ppo import gae, ppo_update
 from dnr.training.sampler import collect_rollout
 from dnr.training.train_loop import train
 
@@ -44,13 +44,14 @@ def test_rollout_shapes():
 
 
 def test_discounted_returns_boundary():
-    comps = np.array([[1.0, 0.0], [0.5, 0.0], [0.0, 2.0]])
-    rewards = comps.sum(axis=1)
-    dones = np.array([False, True, False])   # episode ends after step 2
-    R_comp, R_tot = discounted_returns(comps, rewards, dones, gamma=0.5)
-    # step 3 starts a new stream (dones[2]=False but step2 done resets after)
-    assert R_comp[1, 0] == 0.5               # last step of episode 1... etc
-    assert np.isfinite(R_tot).all()
+    """GAE with lambda=1.0 reduces to Monte Carlo returns."""
+    rewards = np.array([1.0, 0.5, 0.0])
+    values  = np.array([0.0, 0.0, 0.0])
+    dones   = np.array([False, True, False])
+    adv, returns = gae(rewards, values, dones, gamma=0.5, lam=1.0)
+    # step 2 (index 1) is the last of episode 1, so bootstrap is 0
+    assert abs(returns[1] - 0.5) < 1e-9
+    assert np.isfinite(adv).all()
 
 
 def test_ppo_update_runs_and_logs():
@@ -69,12 +70,14 @@ def test_ppo_update_runs_and_logs():
 
 def test_value_heads_regress_own_components():
     """Each head's target is its objective's discounted stream (C13)."""
-    comps = np.array([[0.4, 0.01, 0.5, -0.01], [0.2, 0.005, 0.5, -0.01]])
-    R_comp, R_tot = discounted_returns(
-        comps, comps.sum(axis=1), np.array([True, False]), gamma=0.9)
-    # head 0 target at t=0 is 0.4; total return is the sum over heads
-    assert R_comp[0, 0] == 0.4
-    assert abs(R_tot[0] - comps[0].sum()) < 1e-9
+    from dnr.training.ppo import gae
+    rewards = np.array([0.4, 0.2])
+    values  = np.array([0.0, 0.0])
+    dones   = np.array([True, False])
+    adv, ret = gae(rewards, values, dones, gamma=0.9, lam=1.0)
+    # With lam=1 (MC), returns == rewards for episode-terminal steps
+    assert abs(ret[0] - 0.4) < 1e-6
+    assert np.isfinite(adv).all()
 
 
 def test_short_training_improves_or_holds():

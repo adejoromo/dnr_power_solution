@@ -53,6 +53,10 @@ def collect_rollout(env, policy: LoopGateMoE, n_steps: int,
             continue
         COUNTERS.env_steps += 1
         policy.set_solution(env.sol)
+        # pass coupling mask so the policy applies structural safety (ALG 10 / C7)
+        cm = getattr(env, "coupling_mask", None)
+        if cm is not None:
+            policy.set_coupling_mask(cm)
         logits, values, _ = policy.forward(obs, cycles, feasible)
         if greedy:
             action_idx = int(torch.argmax(logits))

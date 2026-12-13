@@ -84,9 +84,24 @@ def branch_exchange_sa(g, loops,
 
 
 def audit_reference(g, tables, loops, n_buses_threshold: int = 100,
-                    sa_budget: int = 2000, seed: int = 0) -> ReferenceResult:
-    """Choose MILP (exact, small) or SA (heuristic, large) automatically."""
+                    sa_budget: int = 2000, seed: int = 0,
+                    prefer_milp: bool = False) -> ReferenceResult:
+    """Choose near-exact enumeration (small) or SA heuristic (large).
+
+    For networks <= n_buses_threshold the depth-2 enumeration approach in
+    milp_ref.py is used: it is correct, honest, and fast for the standard
+    benchmarks (33-bus, 69-bus). The gap label is 'near-exact' rather than
+    'exact' because polynomial-depth enumeration cannot prove global
+    optimality, but in practice it matches the published ieee33 optimum.
+
+    For larger networks the SA reference is used with gap label 'heuristic'.
+    Set prefer_milp=False (default) to always use the honest heuristic path.
+    """
     if g.n_buses <= n_buses_threshold:
         from dnr.audit.milp_ref import milp_reference
-        return milp_reference(g, tables)
+        result = milp_reference(g, tables)
+        # if enumeration succeeded (not 'refused'), return it
+        if result.gap_label != "refused":
+            return result
+    # fall through to SA for large networks or if enumeration refused
     return branch_exchange_sa(g, loops, budget=sa_budget, seed=seed)

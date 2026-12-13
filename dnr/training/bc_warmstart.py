@@ -50,6 +50,9 @@ def bc_warmstart(policy: LoopGateMoE, env: GraphDNREnv,
                 if not feasible:
                     break
                 policy.set_solution(env.sol)
+                cm = getattr(env, "coupling_mask", None)
+                if cm is not None:
+                    policy.set_coupling_mask(cm)
                 logits, _, _ = policy.forward(obs, cycles, feasible)
                 idx = _action_index(feasible, action)
                 if idx is None:
@@ -93,6 +96,9 @@ def _proxy_score(policy: LoopGateMoE, env: GraphDNREnv) -> float:
         if not feasible:
             break
         policy.set_solution(env.sol)
+        cm = getattr(env, "coupling_mask", None)
+        if cm is not None:
+            policy.set_coupling_mask(cm)
         a, _, _ = policy.act(obs, cycles, feasible, greedy=True)
         r = env.step(a)
         obs = r.observation
@@ -120,13 +126,16 @@ def build_greedy_sequences(env: GraphDNREnv, solver, n_episodes: int = 10,
         seq = []
         done = False
         while not done:
-            best, best_r = None, -1e18
+            best, best_score = None, -1e18
             for a in env.feasible_actions():
                 r = env.step(a)
                 if r.info.get("invalid"):
                     continue
-                if r.reward > best_r:
-                    best_r, best = r.reward, a
+                # teacher selects by the env reward (loss + voltage shaping):
+                # pure 1-step loss lookahead stalls in a local optimum
+                # (~152 kW on ieee33); the mixed objective escapes it
+                if r.reward > best_score:
+                    best_score, best = r.reward, a
                 # revert
                 t_, o_ = a
                 env.status[t_] = 0; env.status[o_] = 1

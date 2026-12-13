@@ -111,26 +111,43 @@ def test_invalid_action_leaves_state_unchanged(env):
 
 
 def test_patience_termination():
+    """Loss-based stall rule: consecutive loss-worsening steps end the episode."""
     tables, meta = validate_and_load(DATA)
     g = build_graph_data(tables, meta)
-    env = GraphDNREnv(g, BFSSweepSolver(), max_steps=15, patience=2,
-                      weights=RewardWeights(w_loss=0.0, w_vmin=0.0,
-                                            w_band=0.0, c_switch=1.0))
+    env = GraphDNREnv(g, BFSSweepSolver(), max_steps=15, patience=2)
     env.reset()
-    # every action is penalized (c_switch dominates, no quality terms)
-    # -> no improvement -> patience=2 ends the episode
-    done = False
-    steps = 0
-    while not done:
-        tie = env._open_ties()[0]
-        cycle = env._cycle_edges(tie)
-        if not cycle:
+    # repeatedly take the WORST feasible exchange (maximises loss)
+    done, steps, worsening = False, 0, 0
+    while not done and steps < 10:
+        best_worst, worst_loss = None, -1e18
+        since_before = env.steps_since_improvement
+        for a in env.feasible_actions():
+            r = env.step(a)
+            if r.info.get("invalid"):
+                continue
+            if r.info["P_loss_kw"] > worst_loss:
+                worst_loss, best_worst = r.info["P_loss_kw"], a
+            # revert trial (both counters)
+            t_, o_ = a
+            env.status[t_] = 0; env.status[o_] = 1
+            env.g.status = env.status
+            env.sol = env.solver.solve(env.g, env.status)
+            env.step_count -= 1
+            env.steps_since_improvement -= 1
+        env.steps_since_improvement = since_before
+        if best_worst is None:
             break
-        r = env.step((tie, cycle[0]))
-        done = r.done
+        prev_loss = env.sol.P_loss_kw
+        r = env.step(best_worst)
+        if r.info["P_loss_kw"] > prev_loss:
+            worsening += 1
+        else:
+            worsening = 0
         steps += 1
-        assert steps < 10
-    assert done and steps <= 3
+        done = r.done
+    # episode must end, and the stall must have come from worsening steps
+    assert done
+    assert worsening >= 2 or steps >= env.max_steps
 
 
 def test_visited_configs_archived(env):

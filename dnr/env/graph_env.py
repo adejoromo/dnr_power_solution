@@ -20,7 +20,8 @@ from collections import deque
 import numpy as np
 
 from dnr.schema.graph import GraphData
-from dnr.solvers.base import Solution, topological_checks
+from dnr.solvers.base import (Solution, cycle_edges, feasible_pairs,
+                               open_ties, topological_checks)
 
 try:
     from dnr.report.profiler import COUNTERS
@@ -84,32 +85,10 @@ class GraphDNREnv:
         return g
 
     def _cycle_edges(self, t: int) -> list[int]:
-        """Closed-graph path (branch indices) between the endpoints of tie t."""
-        src, dst = int(self.g.edge_index[0, t]), int(self.g.edge_index[1, t])
-        closed_adj: dict[int, list[tuple[int, int]]] = {}
-        for e in range(self.g.n_edges):
-            if self.status[e] == 1:
-                a, b = int(self.g.edge_index[0, e]), int(self.g.edge_index[1, e])
-                closed_adj.setdefault(a, []).append((b, e))
-                closed_adj.setdefault(b, []).append((a, e))
-        parent = {src: (None, None)}
-        q = deque([src])
-        while q:
-            u = q.popleft()
-            for (w, e) in closed_adj.get(u, []):
-                if w not in parent:
-                    parent[w] = (u, e)
-                    q.append(w)
-        if dst not in parent:
-            return []                        # endpoints disconnected: dead tie
-        edges, cur = [], dst
-        while parent[cur][0] is not None:
-            edges.append(parent[cur][1])
-            cur = parent[cur][0]
-        return edges
+        return cycle_edges(self.g, self.status, t)
 
     def _open_ties(self) -> list[int]:
-        return [int(t) for t in self.g.tie_mask if self.status[t] == 0]
+        return open_ties(self.g, self.status)
 
     # ------------------------------------------------------------ ALG 7
 
@@ -129,17 +108,19 @@ class GraphDNREnv:
         self.steps_since_improvement = 0
         self.episode_reward = 0.0
         self.visited: list[dict] = [self._record(sol, self.status.copy())]
+        # compute and cache the coupling mask (ALG 3 / Concept C7)
+        # so the policy can apply structural safety at every forward pass
+        from dnr.schema.loops import find_fundamental_loops
+        ls = find_fundamental_loops(self.g)
+        self.loop_structure = ls
+        self.coupling_mask = ls.coupling_mask    # (K, K) int array
         return self.observation()
 
     # ------------------------------------------------------------ ALG 8
 
     def feasible_actions(self) -> list[tuple[int, int]]:
         """(tie, open-candidate) pairs; every pair keeps radiality (C6)."""
-        actions = []
-        for t in self._open_ties():
-            for e in self._cycle_edges(t):
-                actions.append((t, e))
-        return actions
+        return feasible_pairs(self.g, self.status)
 
     def _record(self, sol, status) -> dict:
         return {
@@ -198,7 +179,9 @@ class GraphDNREnv:
             "switch_cost": -self.w.c_switch,
         }
 
-        improved = r > 1e-4
+        # stall rule is loss-based: the episode goal is loss reduction
+        # (v_min is a constraint; reward may still credit it)
+        improved = sol.P_loss_kw < self.sol.P_loss_kw - 1e-6
         self.steps_since_improvement = 0 if improved else self.steps_since_improvement + 1
         self.step_count += 1
         self.status = cand

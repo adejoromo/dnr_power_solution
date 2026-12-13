@@ -136,7 +136,9 @@ def test_curriculum_status_keys():
 # ---------------------------------------------------------------- ALG 16
 
 def _env_factory(network_id, profile_scale, seed):
-    tables, meta = validate_and_load(DATA)
+    from dnr.io.csv_canonical import validate_and_load as _val
+    net_dir = Path(__file__).parent.parent / "data" / network_id
+    tables, meta = _val(net_dir)
     g = build_graph_data(tables, meta)
     e = GraphDNREnv(g, BFSSweepSolver(), max_steps=8, patience=3,
                     profile_scale=profile_scale, seed=seed)
@@ -144,21 +146,26 @@ def _env_factory(network_id, profile_scale, seed):
     return e
 
 
-def test_eval_suite_runs_all_in_distribution(tmp_path):
+def test_eval_suite_runs_all_axes(tmp_path):
     pol = _policy()
-    results = run_eval_suite(pol, _env_factory, policy_version=0)
+    results = run_eval_suite(pol, _env_factory, policy_version=0,
+                              build_refs=False)
     axes = {r.axis for r in results}
     assert "in_distribution" in axes
+    assert "transfer" in axes               # ieee69 scenarios ran
     n_in = len(FROZEN_SUITE["in_distribution"])
     in_res = [r for r in results if r.axis == "in_distribution"]
     assert len(in_res) == n_in
-    for r in in_res:
+    tr_res = [r for r in results if r.axis == "transfer"]
+    assert len(tr_res) == 2                 # 2 ieee69 scenarios
+    for r in in_res + tr_res:
         assert np.isfinite(r.P_loss_kw) and r.P_loss_kw > 0
 
 
 def test_eval_summary_keys():
     pol = _policy()
-    results = run_eval_suite(pol, _env_factory, policy_version=1)
+    results = run_eval_suite(pol, _env_factory, policy_version=1,
+                             build_refs=False)
     summary = eval_summary(results)
     assert "overall" in summary
     assert all(np.isfinite(v) for v in summary.values())
@@ -172,7 +179,8 @@ def test_archive_update_appends_improvement(tmp_path):
     import dnr.training.eval_suite as es
     es.ARCHIVE_PATH = tmp_path / "archive.jsonl"
     pol = _policy()
-    results = run_eval_suite(pol, _env_factory, policy_version=0)
+    results = run_eval_suite(pol, _env_factory, policy_version=0,
+                             build_refs=False)
     status_map = {f"{r.network}:{r.profile_scale}:{r.seed}": []
                   for r in results}
     added = archive_update(results, status_map, policy_version=0,

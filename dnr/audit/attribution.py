@@ -82,6 +82,9 @@ def attribution_fingerprint(policy, env, n_scenarios: int = 5,
             if not feasible:
                 break
             policy.set_solution(env.sol)
+            cm = getattr(env, "coupling_mask", None)
+            if cm is not None:
+                policy.set_coupling_mask(cm)
 
             # attach grad to node and edge features
             node = torch.tensor(obs.node_feats, dtype=torch.float32)

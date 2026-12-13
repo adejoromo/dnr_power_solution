@@ -33,9 +33,19 @@ def check_bus(bus: pd.DataFrame) -> None:
 
 def check_branch(branch: pd.DataFrame, bus_ids: set) -> None:
     require_unique(branch, "branch_id", "branch")
-    if branch.duplicated(subset=["from_bus", "to_bus"]).any() or \
-       branch.duplicated(subset=["to_bus", "from_bus"]).any():
-        raise ValidationError("branch: duplicate (from_bus, to_bus) pair (in either direction)")
+    # a (from,to) pair may appear twice only as closed feeder + open tie
+    # (parallel tie switch, e.g. the 69-bus benchmark's 11-66 tie)
+    pair_state: dict[tuple, list] = {}
+    for _, row in branch.iterrows():
+        pair = (min(int(row["from_bus"]), int(row["to_bus"])),
+                max(int(row["from_bus"]), int(row["to_bus"])))
+        pair_state.setdefault(pair, []).append(int(row["status"]))
+    for pair, states in pair_state.items():
+        if len(states) > 1 and sum(states) > 1:
+            raise ValidationError(
+                f"branch: pair {pair} has more than one closed branch")
+        if len(states) > 2:
+            raise ValidationError(f"branch: pair {pair} appears more than twice")
     for c in ("from_bus", "to_bus"):
         missing = set(branch[c]) - bus_ids
         if missing:

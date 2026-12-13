@@ -169,9 +169,16 @@ def run_arm(arm: str, seeds: list[int] | None = None,
         counters = COUNTERS.snapshot()
         eval_res = run_eval_suite(policy, env_factory, policy_version=seed)
         summary = eval_summary(eval_res)
+        # Fix 3: use gap_to_reference (relative fraction), not raw kW.
+        # r.gap_to_reference is None when no SA reference was available;
+        # fall back to normalised loss only in that case.
         axis_gaps = {}
-        for ax in ("in_distribution", "out_of_distribution", "transfer", "reference"):
-            vals = [r.P_loss_kw for r in eval_res if r.axis == ax]
+        for ax in ("in_distribution", "out_of_distribution",
+                   "transfer", "reference"):
+            vals = [r.gap_to_reference for r in eval_res
+                    if r.axis == ax and r.gap_to_reference is not None]
+            if not vals:  # reference map not available → use raw loss
+                vals = [r.P_loss_kw for r in eval_res if r.axis == ax]
             axis_gaps[ax] = float(np.mean(vals)) if vals else 0.0
         cost = AblationCost(arm=arm, seed=seed,
                              env_steps=counters["env_steps"],

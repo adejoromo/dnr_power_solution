@@ -18,6 +18,51 @@ from dnr.schema.graph import GraphData
 V_BAND_KEY = "v_band"
 
 
+# ---------------------------------------------------------------- helpers
+# module-level so the tier ladder / beam search can use them on any state
+
+def cycle_edges(g, status, tie: int) -> list[int]:
+    """Closed-graph path (branch indices) between the endpoints of `tie`."""
+    from collections import deque
+    src, dst = int(g.edge_index[0, tie]), int(g.edge_index[1, tie])
+    closed_adj: dict[int, list[tuple[int, int]]] = {}
+    for e in range(g.n_edges):
+        if status[e] == 1:
+            a, b = int(g.edge_index[0, e]), int(g.edge_index[1, e])
+            closed_adj.setdefault(a, []).append((b, e))
+            closed_adj.setdefault(b, []).append((a, e))
+    parent = {src: (None, None)}
+    q = deque([src])
+    while q:
+        u = q.popleft()
+        for (w, e) in closed_adj.get(u, []):
+            if w not in parent:
+                parent[w] = (u, e)
+                q.append(w)
+    if dst not in parent:
+        return []
+    edges, cur = [], dst
+    while parent[cur][0] is not None:
+        edges.append(parent[cur][1])
+        cur = parent[cur][0]
+    return edges
+
+
+def feasible_pairs(g, status) -> list[tuple[int, int]]:
+    """All (tie, open-candidate) exchanges valid from this status (C6)."""
+    actions = []
+    for t in range(g.n_edges):
+        if g.is_tie[t] == 1 and status[t] == 0:
+            for e in cycle_edges(g, status, t):
+                actions.append((t, e))
+    return actions
+
+
+def open_ties(g, status) -> list[int]:
+    return [t for t in range(g.n_edges)
+            if g.is_tie[t] == 1 and status[t] == 0]
+
+
 @dataclass
 class Solution:
     """Result of one power-flow solve on one switch configuration."""

@@ -101,20 +101,23 @@ def _cycles(env):
 
 
 def test_policy_logits_cover_feasible_actions(env33):
-    pol = LoopGateMoE(K=5, d=32)
+    ls = env33.loop_structure
+    pol = LoopGateMoE(K=5, d=32, coupling_mask=ls.coupling_mask)
     obs = env33.observation()
     pol.set_solution(env33.sol)
     feasible = env33.feasible_actions()
     logits, values, stats = pol.forward(obs, _cycles(env33), feasible)
-    assert logits.shape == (len(feasible),)          # 59 on the base config
-    assert torch.isfinite(logits).all()
-    assert values.shape == (4,)                       # one per objective
-    assert len(stats["gate_routing"]) == 5            # one route per open tie
-    assert abs(sum(stats["gate_routing"]) - 1.0) < 1e-5   # softmax
+    assert logits.shape == (len(feasible),)
+    assert torch.isfinite(logits[logits > -1e8]).all()   # unblocked logits finite
+    assert values.shape == (4,)
+    assert len(stats["gate_routing"]) == 5
+    assert abs(sum(stats["gate_routing"]) - 1.0) < 1e-5
+    assert "blocked_loops" in stats and "active_loops" in stats
 
 
 def test_policy_act_returns_valid_action(env33):
-    pol = LoopGateMoE(K=5, d=32)
+    ls = env33.loop_structure
+    pol = LoopGateMoE(K=5, d=32, coupling_mask=ls.coupling_mask)
     obs = env33.observation()
     pol.set_solution(env33.sol)
     feasible = env33.feasible_actions()
@@ -123,12 +126,15 @@ def test_policy_act_returns_valid_action(env33):
 
 
 def test_gradients_flow(env33):
-    pol = LoopGateMoE(K=5, d=32)
+    ls = env33.loop_structure
+    pol = LoopGateMoE(K=5, d=32, coupling_mask=ls.coupling_mask)
     obs = env33.observation()
     pol.set_solution(env33.sol)
     feasible = env33.feasible_actions()
     logits, values, _ = pol.forward(obs, _cycles(env33), feasible)
-    loss = logits.mean() + values.mean()
+    # only unblocked logits contribute; use max to pick one
+    unblocked = logits[logits > -1e8]
+    loss = unblocked.mean() + values.mean()
     loss.backward()
     grads = [p.grad for p in pol.parameters() if p.grad is not None]
     assert len(grads) > 0
@@ -138,17 +144,17 @@ def test_gradients_flow(env33):
 # ---------------------------------------------------------------- ALG 22
 
 def test_head_reinit_on_changed_tie_count(env33):
-    pol = LoopGateMoE(K=5, d=32)
+    ls = env33.loop_structure
+    pol = LoopGateMoE(K=5, d=32, coupling_mask=ls.coupling_mask)
     enc_params_before = [p.data.clone() for p in pol.encoder.parameters()]
-    n_experts_5 = len(pol.experts)
 
     assert pol.reinit_heads(3) is True
     assert len(pol.experts) == 3 and pol.K == 3
     assert pol.reinit_log[-1] == "reinit(K=3)"
-    # encoder body untouched (same tensors)
+    # coupling mask cleared when no new mask provided
+    assert pol._coupling_mask is None
     for p_old, p_now in zip(enc_params_before, pol.encoder.parameters()):
         assert torch.equal(p_old, p_now)
 
-    assert pol.reinit_heads(3) is False               # same K: reused
+    assert pol.reinit_heads(3) is False
     assert pol.reinit_log[-1] == "reused"
-    assert n_experts_5 == 5
