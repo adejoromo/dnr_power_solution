@@ -99,6 +99,12 @@ def test_root_endpoint(client):
     assert r.status_code in (200, 404)       # 404 if static/index.html not served
 
 
+def test_excel_template_downloadable(client):
+    response = client.get("/static/network_template.xlsx")
+    assert response.status_code == 200
+    assert response.content[:2] == b"PK"
+
+
 def test_post_job_missing_files(client):
     import io
     r = client.post("/jobs",
@@ -136,3 +142,27 @@ def test_full_job_via_api(client):
     # synchronous test client runs background tasks inline
     r2 = client.get(f"/jobs/{job_id}")
     assert r2.status_code == 200
+
+
+def test_full_job_via_excel_api(client):
+    """Upload one Excel workbook containing the canonical table sheets."""
+    import io
+    import json
+    import pandas as pd
+
+    workbook = io.BytesIO()
+    with pd.ExcelWriter(workbook) as writer:
+        for table in ("bus", "branch", "config"):
+            pd.read_csv(DATA / f"{table}.csv").to_excel(
+                writer, sheet_name=table, index=False)
+
+    response = client.post(
+        "/jobs",
+        files=[("files", ("network.xlsx", io.BytesIO(workbook.getvalue()),
+                          "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))],
+        data={"spec": json.dumps({"budget": 0, "seed": 0})})
+    assert response.status_code == 202
+    job_id = response.json()["job_id"]
+    status = client.get(f"/jobs/{job_id}")
+    assert status.status_code == 200
+    assert status.json()["status"] == "done"

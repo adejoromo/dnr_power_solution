@@ -1,0 +1,13 @@
+# One training run: gated GNN policy on ieee33. Every entry point reads this shape.
+name: ieee33_A3
+dataset: ieee33
+seeds: [0]
+out_dir: runs
+env:
+  max_steps: 10
+  patience: 3
+  band: [0.95, 1.05]
+  reward: {w_loss: 1.0, w_vmin: 5.0, w_band: 0.5, c_switch: 0.01}
+policy: {encoder: gnn, head: loop_gate_moe, d_model: 32, n_layers: 2}
+train: {iterations: 80, steps_per_iter: 20, lr: 0.001, epochs: 3, eval_every: 20, log_every: 10, bc_warmstart: true}
+reference: {budget: 2000}

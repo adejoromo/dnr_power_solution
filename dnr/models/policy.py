@@ -1,53 +1,78 @@
-﻿"""ALG 10: loop-gated MoE policy with coupling mask and multi-head critic.
+﻿"""ALG 10: loop-gated MoE policy with multi-head critic.
 
-The policy maps a GraphData observation to masked action logits over the
-feasible exchange pairs (open tie, cycle branch) and to one value estimate
-per reward objective (dLoss, dVmin, band, cost).
+The policy maps a GraphData observation to action logits over feasible
+exchange pairs (close open branch, open cycle branch) and to one value
+estimate per reward objective (dLoss, dVmin, band, cost).
 
-Coupling mask (Concept C7 / ALG 3):  two fundamental loops that share a
-tree branch are incompatible; activating both would open one shared branch
-twice or create a cycle.  The coupling mask zeroes logits for all actions
-belonging to a loop that is coupled with an already-active loop, turning a
-structural safety constraint into an architectural property.
-
-Experts decide WHERE action is possible (loop identity, Concept C12);
-the reward decides WHAT matters.  The coupling structure is exposed in the
-routing stats so the attribution layer (ALG 19) can audit it.
+The gate routes over the open branches by loop identity (Concept C11); one
+shared scorer rates each exchange from its branch embeddings and the routed
+loop's features. The reward decides WHAT matters. Each categorical action
+selects one loop exchange, so loop coupling does not make an individual
+exchange infeasible.
 """
 from __future__ import annotations
+
+import os
 
 import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from .encoder import GNNEncoder
+from .encoder import FlatEncoder, GNNEncoder
 from .scoring import (LOOP_FEAT_DIM, LoopExpert, LoopGate, loop_features,
                       head_reinit)
 
 OBJECTIVES = ["d_loss", "d_vmin", "band", "switch_cost"]
 
 
+def resolve_device(value: str | None = None) -> str:
+    """Device for policy inference: DNR_DEVICE = cpu | cuda (default cpu).
+
+    Fails loudly on an unknown value or on cuda without a usable CUDA build,
+    instead of silently running on the CPU.
+    """
+    dev = (value or os.environ.get("DNR_DEVICE") or "cpu").strip().lower()
+    if dev not in ("cpu", "cuda"):
+        raise ValueError(f"DNR_DEVICE must be 'cpu' or 'cuda', got {dev!r}")
+    if dev == "cuda" and not torch.cuda.is_available():
+        raise RuntimeError("DNR_DEVICE=cuda but PyTorch cannot see a CUDA device")
+    return dev
+
+
 class LoopGateMoE(nn.Module):
     def __init__(self, K: int, d: int = 32, layers: int = 2,
                  coupling_mask: np.ndarray | None = None,
-                 device: str = "cpu"):
+                 device: str = "cpu", encoder: str = "gnn",
+                 gated: bool = True):
         """
         Parameters
         ----------
-        K             : number of open tie switches (= number of experts)
+        K             : number of open branches (loop-closing candidates);
+                        metadata only, the parameters do not depend on it
         d             : embedding dimension
         layers        : number of GNN message-passing layers
-        coupling_mask : (K, K) int array from ALG 3.  coupling_mask[i,j]=1
-                        means loops i and j share a tree branch and may not
-                        both be active in one step. If None, no mask applied.
+        coupling_mask : (K, K) int array from ALG 3. Describes shared tree
+                        branches; it does not invalidate a single exchange.
         """
         super().__init__()
-        self.encoder = GNNEncoder(d=d, layers=layers)
+        if encoder == "gnn":
+            self.encoder = GNNEncoder(d=d, layers=layers)
+        elif encoder == "flat":                 # ablation A1: no message passing
+            self.encoder = FlatEncoder(d=d)
+        else:
+            raise ValueError(f"unknown encoder {encoder!r}; use 'gnn' or 'flat'")
+        # gated=True: loop-gated MoE (A3). gated=False: dense head that scores
+        # every exchange from its branch embeddings alone (A1, A2 arms).
+        self.encoder_kind = encoder
+        self.gated = gated
         self.K = K
         self._device = device
-        self.experts = nn.ModuleList([LoopExpert(d) for _ in range(K)])
-        self.gate = LoopGate()
+        # one shared action scorer for every candidate exchange; the gate
+        # below routes over the open branches by their loop features. Neither
+        # depends on K, so the network size does not change the parameters.
+        self.scorer = LoopExpert(d) if gated else LoopExpert(d, loop_dim=0)
+        self.gate = LoopGate() if gated else None
         self.critic = nn.Sequential(
             nn.Linear(d, d), nn.ReLU(), nn.Linear(d, len(OBJECTIVES)))
         self.reinit_log: list[str] = []
@@ -61,39 +86,9 @@ class LoopGateMoE(nn.Module):
                 torch.as_tensor(coupling_mask, dtype=torch.long))
         else:
             self.register_buffer("_coupling_mask", None)
-
-    # -------------------------------------------------- coupling mask
-
-    def _active_loop_mask(self, ties: list[int],
-                          tie_pos: dict[int, int]) -> torch.Tensor:
-        """Binary mask (K_active,) = 1 means this loop is allowed to act.
-
-        A loop k is blocked when any loop j (j < k in the ranked list) is
-        also active and coupling_mask[k, j] == 1 (they share a tree branch).
-        We use the gate routing to find the highest-probability active loop,
-        then block all loops coupled to it. This is the ALG 10 step 4
-        binary masking rule, applied per episode step.
-        """
-        K_active = len(ties)
-        m = torch.ones(K_active, dtype=torch.float32, device=self._device)
-        if self._coupling_mask is None or K_active <= 1:
-            return m
-        # use full K-indexed positions from the stored mask
-        # ties[k] is the edge index; tie_pos maps edge index -> local 0..K_active-1
-        for k in range(K_active):
-            if m[k] == 0:
-                continue
-            for j in range(K_active):
-                if j != k and m[j] == 1:
-                    # get original K-sized indices
-                    ki = tie_pos[ties[k]]
-                    ji = tie_pos[ties[j]]
-                    if (ki < self._coupling_mask.shape[0] and
-                            ji < self._coupling_mask.shape[1] and
-                            self._coupling_mask[ki, ji] == 1):
-                        # block loop j because it shares branches with k
-                        m[j] = 0.0
-        return m
+        # parameters must live where the inputs are computed, or the first
+        # forward pass fails with a device mismatch
+        self.to(device)
 
     # -------------------------------------------------- forward
 
@@ -103,10 +98,11 @@ class LoopGateMoE(nn.Module):
         obs           : GraphData-like (node_feats, edge_feats, edge_index)
         cycles        : {tie_edge -> [cycle branch indices]}
         feasible      : [(tie_edge, open_edge), ...]  from env.feasible_actions()
-        coupling_mask : optional override; if None uses stored buffer
+        coupling_mask : accepted for API compatibility; individual exchanges
+                        are not masked by pairwise loop coupling
 
         Returns (logits, values, stats).
-        logits[i] = -inf for infeasible or coupling-blocked actions.
+        logits[i] scores the corresponding feasible exchange.
         """
         # --- encode
         node = torch.as_tensor(obs.node_feats, dtype=torch.float32,
@@ -116,8 +112,10 @@ class LoopGateMoE(nn.Module):
         eidx = torch.as_tensor(obs.edge_index, dtype=torch.long,
                                device=self._device)
         H, Z = self.encoder(node, edge, eidx)
+        if not self.gated:
+            return self._forward_dense(H, Z, feasible, cycles)
 
-        ties = sorted(cycles.keys())
+        ties = sorted(cycles.keys())                      # open branches (K)
         K_active = len(ties)
         lf = (torch.stack([loop_features(obs, getattr(self, "_sol", None),
                                          t, cycles[t], H, Z)
@@ -125,52 +123,52 @@ class LoopGateMoE(nn.Module):
               if K_active else
               torch.zeros(0, LOOP_FEAT_DIM, device=self._device))
 
-        # --- gate: routing weights per loop
-        routing = self.gate(lf) if K_active else torch.zeros(0)
+        # --- gate: routing weight of each open branch's loop (Concept C11)
+        routing = self.gate(lf) if K_active else torch.zeros(0, device=self._device)
+        pos = {t: i for i, t in enumerate(ties)}
 
-        # --- coupling mask: zero out loops incompatible with high-weight loop
-        # ALG 10 step 4: m[k] = 1 iff no active j with coupling_mask[k,j]=1
-        tie_pos = {t: i for i, t in enumerate(ties)}
-        loop_allow = self._active_loop_mask(ties, tie_pos)   # (K_active,)
-        # mask gate routing: blocked loops get weight 0 so experts ignore them
-        routing_masked = routing * loop_allow
-
-        # --- score feasible pairs
+        # --- score every feasible exchange (close t, open o) with the shared
+        # scorer; the candidate sees both branch embeddings and the loop
+        # features of the branch being closed, weighted by its routing
         logits = torch.full((len(feasible),), -1e9, device=self._device)
         if len(feasible):
-            groups: dict[int, list[int]] = {}
-            for i, (t, o) in enumerate(feasible):
-                groups.setdefault(tie_pos[t], []).append(i)
-            for k, rows in groups.items():
-                # if this loop is coupling-blocked, its logits stay at -inf
-                if loop_allow[k] == 0:
-                    continue
-                t_edge = ties[k]
-                z_tie = Z[t_edge].unsqueeze(0).expand(len(rows), -1)
-                z_cand = torch.stack([Z[feasible[i][1]] for i in rows])
-                f_rep = lf[k].unsqueeze(0).expand(len(rows), -1)
-                scores = self.experts[k](
-                    torch.cat([z_tie, z_cand, f_rep], dim=1)).squeeze(-1)
-                # scale expert scores by masked gate weight (Concept C11)
-                logits[rows] = scores * (1.0 + routing_masked[k])
+            t_idx = torch.as_tensor([t for t, _ in feasible], dtype=torch.long,
+                                    device=self._device)
+            o_idx = torch.as_tensor([o for _, o in feasible], dtype=torch.long,
+                                    device=self._device)
+            p_idx = torch.as_tensor([pos[t] for t, _ in feasible],
+                                    dtype=torch.long, device=self._device)
+            feats = torch.cat([Z[t_idx], Z[o_idx], lf[p_idx]], dim=1)
+            scores = self.scorer(feats).squeeze(-1)
+            logits = scores * (1.0 + routing[p_idx])
 
         # --- stats for attribution (ALG 19)
-        active_loops = [int(ties[k]) for k in range(K_active)
-                        if loop_allow[k] == 1]
-        blocked_loops = [int(ties[k]) for k in range(K_active)
-                         if loop_allow[k] == 0]
         stats = {
-            "gate_routing":    routing.detach().cpu().tolist(),
-            "gate_routing_masked": routing_masked.detach().cpu().tolist(),
-            "gate_entropy":    (-(routing_masked * (routing_masked + 1e-9)
+            "gate_routing":    routing.detach().cpu().tolist(),     # per open branch
+            "gate_entropy":    (-(routing * (routing + 1e-9)
                                   .log()).sum().item()) if K_active else 0.0,
-            "ties":            [int(t) for t in ties],
-            "active_loops":    active_loops,
-            "blocked_loops":   blocked_loops,
+            "ties":            [int(t) for t in ties],               # open branches
+            "active_loops":    [int(t) for t in ties],
+            "blocked_loops":   [],
         }
 
         v_pool = H.mean(dim=0)
         values = self.critic(v_pool)                     # (n_objectives,)
+        return logits, values, stats
+
+    def _forward_dense(self, H, Z, feasible, cycles):
+        """Dense head: score each exchange from (Z[close], Z[open]); no gate."""
+        logits = torch.full((len(feasible),), -1e9, device=self._device)
+        if len(feasible):
+            t_idx = torch.as_tensor([t for t, _ in feasible], dtype=torch.long,
+                                    device=self._device)
+            o_idx = torch.as_tensor([o for _, o in feasible], dtype=torch.long,
+                                    device=self._device)
+            logits = self.scorer(torch.cat([Z[t_idx], Z[o_idx]], dim=1)).squeeze(-1)
+        values = self.critic(H.mean(dim=0))
+        ties = sorted(int(t) for t in cycles.keys())
+        stats = {"gate_routing": [], "gate_entropy": 0.0, "ties": ties,
+                 "active_loops": ties, "blocked_loops": []}
         return logits, values, stats
 
     # -------------------------------------------------- acting
@@ -212,6 +210,24 @@ class LoopGateMoE(nn.Module):
 
     def set_solution(self, sol):
         self._sol = sol
+
+    def load_policy_state(self, state_dict: dict) -> None:
+        """Load a saved state dict, restoring the coupling-mask buffer first.
+
+        A trained policy has the `_coupling_mask` buffer in its state dict, but
+        a freshly built one does not, so a plain load_state_dict fails on it.
+        """
+        mask = state_dict.get("_coupling_mask")
+        if mask is not None:
+            self.set_coupling_mask(mask.detach().cpu().numpy())
+        self.load_state_dict(
+            {k: v for k, v in state_dict.items() if k != "_coupling_mask"},
+            strict=False)
+        # keys left out on purpose: only the mask buffer is allowed to differ
+        missing = [k for k in self.state_dict() if k not in state_dict
+                   and k != "_coupling_mask"]
+        if missing:
+            raise RuntimeError(f"checkpoint is missing parameters: {missing[:5]}")
 
     def set_coupling_mask(self, coupling_mask: np.ndarray) -> None:
         """Update the coupling mask (e.g. after env reset on a new network)."""

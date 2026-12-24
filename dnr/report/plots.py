@@ -9,6 +9,10 @@ from __future__ import annotations
 import math
 import numpy as np
 
+from dnr.schema.contract import V_BAND
+
+V_LO, V_HI = V_BAND
+
 
 # ---------------------------------------------------------------- voltage profile
 
@@ -21,17 +25,17 @@ def voltage_profile_data(before_sol, after_sol, bus_ids) -> dict:
     improved = [
         i for i in range(len(before_v))
         if before_v and after_v
-        and before_v[i] < 0.95 and after_v[i] >= 0.95
+        and before_v[i] < V_LO and after_v[i] >= V_LO
     ]
     still_low = [
         i for i in range(len(after_v))
-        if after_v and after_v[i] < 0.95
+        if after_v and after_v[i] < V_LO
     ]
     return {
         "labels":     labels,
         "before":     [round(v, 5) for v in before_v],
         "after":      [round(v, 5) for v in after_v],
-        "band":       {"min": 0.95, "max": 1.05},
+        "band":       {"min": V_LO, "max": V_HI},
         "improved":   improved,
         "still_low":  still_low,
     }
@@ -141,8 +145,8 @@ def network_graph_data(g, before_sol, after_sol, actions, tables=None) -> dict:
             "v_after":   round(v_after[i],  5),
             "is_slack":  (i == slack),
             "load_kw":   round(load_kw[i], 2),
-            "below_band_before": bool(v_before[i] < 0.95),
-            "below_band_after":  bool(v_after[i]  < 0.95),
+            "below_band_before": bool(v_before[i] < V_LO),
+            "below_band_after":  bool(v_after[i]  < V_LO),
         })
 
     # collect switched edges from the action list
@@ -203,10 +207,10 @@ def metric_cards_data(report) -> list[dict]:
         {"label": "v_min after",
          "value": f"{a.v_min:.4f} pu",
          "sub":   f"before {b.v_min:.4f} pu",
-         "warn":  a.v_min < 0.95},
+         "warn":  a.v_min < V_LO},
         {"label": "Band fraction",
          "value": f"{a.band_fraction:.3f}",
-         "sub":   "buses in 0.95–1.05 pu"},
+         "sub":   f"buses in {V_LO:.2f}–{V_HI:.2f} pu"},
         {"label": f"Gap ({gap_label or '—'})",
          "value": f"{gap*100:.2f}%" if gap is not None else "—",
          "sub":   f"ref {float(ref):.1f} kW" if ref else ""},
@@ -232,8 +236,8 @@ def to_png(report, before_sol, after_sol, bus_ids) -> bytes | None:
         xs = range(len(data["labels"]))
         axes[0].plot(xs, data["before"], "b--", label="Before", lw=1)
         axes[0].plot(xs, data["after"],  "g-",  label="After",  lw=1.5)
-        axes[0].axhline(0.95, color="r", ls=":", lw=0.8)
-        axes[0].axhline(1.05, color="r", ls=":", lw=0.8, label="Band")
+        axes[0].axhline(V_LO, color="r", ls=":", lw=0.8)
+        axes[0].axhline(V_HI, color="r", ls=":", lw=0.8, label="Band")
         axes[0].set_xlabel("Bus ID"); axes[0].set_ylabel("Voltage (pu)")
         axes[0].set_title("Voltage Profile"); axes[0].legend(fontsize=8)
 

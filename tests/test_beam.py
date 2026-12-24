@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from dnr.env.graph_env import cycle_edges, feasible_pairs, open_ties
+from dnr.env.graph_env import cycle_edges, feasible_pairs, open_branches
 from dnr.io.csv_canonical import validate_and_load
 from dnr.schema.graph import build_graph_data
 from dnr.solvers.base import topological_checks
@@ -40,7 +40,7 @@ def test_feasible_pairs_count(setup):
     g, _ = setup
     pairs = feasible_pairs(g, g.status)
     assert len(pairs) == 59
-    assert len(open_ties(g, g.status)) == 5
+    assert len(open_branches(g, g.status)) == 5
 
 
 def test_feasible_pairs_empty_when_all_closed(setup):

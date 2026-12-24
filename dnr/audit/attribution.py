@@ -67,17 +67,17 @@ def attribution_fingerprint(policy, env, n_scenarios: int = 5,
     computed by backprop. Sensitivities are aggregated per routed expert.
     """
     scales = (profile_scales or [1.0] * n_scenarios)[:n_scenarios]
-    # per-expert accumulation: list of (sensitivity vectors) per scenario
-    K = policy.K
-    expert_grads: dict[int, list[np.ndarray]] = {k: [] for k in range(K)}
-    expert_gate_weights: dict[int, list[float]] = {k: [] for k in range(K)}
+    # accumulation keyed by the routed open branch (its loop identity): the
+    # open set changes during an episode, so the key is the branch, not a slot
+    expert_grads: dict[int, list[np.ndarray]] = {}
+    expert_gate_weights: dict[int, list[float]] = {}
     entropies: list[float] = []
 
     for scale in scales:
         env.profile_scale = scale
         obs = env.reset()
         for _ in range(env.max_steps):
-            cycles = {t: env._cycle_edges(t) for t in env._open_ties()}
+            cycles = {t: env._cycle_edges(t) for t in env._open_branches()}
             feasible = env.feasible_actions()
             if not feasible:
                 break
@@ -86,15 +86,18 @@ def attribution_fingerprint(policy, env, n_scenarios: int = 5,
             if cm is not None:
                 policy.set_coupling_mask(cm)
 
-            # attach grad to node and edge features
-            node = torch.tensor(obs.node_feats, dtype=torch.float32)
-            node.requires_grad_(True)
-            edge = torch.tensor(obs.edge_feats, dtype=torch.float32)
-            edge.requires_grad_(True)
-            eidx = torch.as_tensor(obs.edge_index, dtype=torch.long)
+            # attach grad to node and edge features. The tensors are created on
+            # the policy's device: a copy made after this point would not carry
+            # the gradient back to these leaves (GPU attribution came back empty).
+            dev = policy._device
+            node = torch.as_tensor(obs.node_feats, dtype=torch.float32,
+                                   device=dev).requires_grad_(True)
+            edge = torch.as_tensor(obs.edge_feats, dtype=torch.float32,
+                                   device=dev).requires_grad_(True)
+            eidx = torch.as_tensor(obs.edge_index, dtype=torch.long, device=dev)
             H, Z = policy.encoder(node, edge, eidx)
 
-            from dnr.models.scoring import loop_features, LOOP_FEAT_DIM
+            from dnr.models.scoring import loop_features
             ties = sorted(cycles.keys())
             if not ties:
                 break
@@ -105,31 +108,30 @@ def attribution_fingerprint(policy, env, n_scenarios: int = 5,
             entropies.append(
                 float(-(routing * (routing + 1e-9).log()).sum().detach()))
 
-            # pick the highest-weight expert and backprop its score
-            k = int(routing.argmax())
-            t_edge = ties[k]
+            # the routed loop is the open branch with the highest gate weight;
+            # its candidate exchanges are scored by the shared scorer
+            k_pos = int(routing.argmax())
+            t_edge = ties[k_pos]
             pairs = [(t_edge, o) for (t, o) in feasible if t == t_edge]
             if not pairs:
                 break
-            o_edge = pairs[0][1]
 
-            groups = {k: [i for i, (t, o) in enumerate(feasible)
-                           if t == t_edge]}
             z_tie = Z[t_edge].unsqueeze(0).expand(len(pairs), -1)
             z_cand = torch.stack([Z[o] for (_, o) in pairs])
-            f_rep = lf[k].unsqueeze(0).expand(len(pairs), -1)
-            scores = policy.experts[k](
-                torch.cat([z_tie, z_cand, f_rep], dim=1))
+            f_rep = lf[k_pos].unsqueeze(0).expand(len(pairs), -1)
+            scores = policy.scorer(torch.cat([z_tie, z_cand, f_rep], dim=1))
             loss = scores.sum()
             loss.backward()
 
             # collect |grad| w.r.t. node and edge features
+            expert_gate_weights.setdefault(t_edge, [])
+            expert_grads.setdefault(t_edge, [])
             if node.grad is not None and edge.grad is not None:
-                g_node = node.grad.abs().mean(dim=0).detach().numpy()
-                g_edge = edge.grad.abs().mean(dim=0).detach().numpy()
+                g_node = node.grad.abs().mean(dim=0).detach().cpu().numpy()
+                g_edge = edge.grad.abs().mean(dim=0).detach().cpu().numpy()
                 combined = np.concatenate([g_node, g_edge])
-                expert_grads[k].append(combined)
-            expert_gate_weights[k].append(float(routing[k].detach()))
+                expert_grads[t_edge].append(combined)
+            expert_gate_weights[t_edge].append(float(routing[k_pos].detach()))
 
             # step env
             policy.zero_grad()
@@ -142,9 +144,9 @@ def attribution_fingerprint(policy, env, n_scenarios: int = 5,
     # build fingerprints
     fingerprints = []
     feat_names = NODE_FEAT_NAMES + EDGE_FEAT_NAMES
-    for k in range(K):
-        grads = expert_grads[k]
-        gate_w = expert_gate_weights[k]
+    for k, t in enumerate(sorted(expert_grads)):
+        grads = expert_grads[t]
+        gate_w = expert_gate_weights[t]
         if grads:
             arr = np.vstack(grads)
             mean_s = arr.mean(axis=0)
@@ -152,11 +154,9 @@ def attribution_fingerprint(policy, env, n_scenarios: int = 5,
         else:
             mean_s = np.zeros(len(feat_names))
             variance = 0.0
-        tie = int(policy.forward.__self__.K) if False else \
-            (k if k < K else -1)
         fp = ExpertFingerprint(
             expert_idx=k,
-            tie_edge=k,
+            tie_edge=t,                 # the open branch whose loop was routed
             mean_sensitivity=mean_s,
             variance=variance,
             gate_weight_mean=float(np.mean(gate_w)) if gate_w else 0.0,

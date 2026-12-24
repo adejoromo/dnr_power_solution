@@ -30,6 +30,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from dnr.schema.contract import V_BAND
 from dnr.schema.validate import ValidationError
 
 # ---------------------------------------------------------------- helpers
@@ -267,7 +268,7 @@ def load_dss(path: str | Path,
         bus_rows.append({"bus_id": bid,
                          "type": "slack" if b == src_bus else "pq",
                          "pd_kw": round(kw, 2), "qd_kvar": round(kvar, 2),
-                         "vmin_pu": 0.95, "vmax_pu": 1.05})
+                         "vmin_pu": V_BAND[0], "vmax_pu": V_BAND[1]})
     bus = pd.DataFrame(bus_rows)
 
     # branch table — merge parallel lines via parallel-impedance combination.

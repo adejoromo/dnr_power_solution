@@ -45,7 +45,7 @@ def bc_warmstart(policy: LoopGateMoE, env: GraphDNREnv,
         for seq in reference_sequences:
             obs = env.reset()
             for action in seq:
-                cycles = {t: env._cycle_edges(t) for t in env._open_ties()}
+                cycles = {t: env._cycle_edges(t) for t in env._open_branches()}
                 feasible = env.feasible_actions()
                 if not feasible:
                     break
@@ -91,7 +91,7 @@ def _proxy_score(policy: LoopGateMoE, env: GraphDNREnv) -> float:
     """Greedy rollout gap-to-baseline on the current env state (frozen proxy)."""
     obs = env.reset()
     for _ in range(env.max_steps):
-        cycles = {t: env._cycle_edges(t) for t in env._open_ties()}
+        cycles = {t: env._cycle_edges(t) for t in env._open_branches()}
         feasible = env.feasible_actions()
         if not feasible:
             break
@@ -108,6 +108,75 @@ def _proxy_score(policy: LoopGateMoE, env: GraphDNREnv) -> float:
         env.baseline.P_loss_kw, 1e-9)
     env.reset()
     return float(gap)
+
+
+def build_reference_sequences(env: GraphDNREnv,
+                               n_episodes: int = 5,
+                               profile_scales: list | None = None,
+                               ) -> list[list[tuple]]:
+    """Build teacher sequences by walking toward the near-exact reference optimum.
+
+    For each episode, runs milp_reference to get the best-known switch state,
+    then greedily steps the env toward that state by selecting the action whose
+    resulting status is closest to the target (maximum bit agreement). Falls
+    back to greedy lookahead sequences when the reference is refused.
+
+    This is ALG 14: teacher sequences from the reference search, not the
+    one-step greedy teacher.
+    """
+    from dnr.audit.milp_ref import milp_reference
+    from dnr.solvers.base import topological_checks
+
+    scales = profile_scales or [1.0] * n_episodes
+    sequences: list[list[tuple]] = []
+
+    for scale in scales[:n_episodes]:
+        env.profile_scale = scale
+        obs = env.reset()
+
+        # get the reference optimum for this load level
+        ref = milp_reference(env.g, profile_scale=scale)
+        if ref.gap_label == "refused" or ref.P_loss_kw == float("inf"):
+            # fall back to greedy sequences for this episode
+            fallback = build_greedy_sequences(env, env.solver, 1, [scale])
+            sequences.extend(fallback)
+            continue
+
+        target = ref.status.copy()
+        seq: list[tuple] = []
+
+        for _ in range(env.max_steps):
+            feasible = env.feasible_actions()
+            if not feasible:
+                break
+            best_a: tuple | None = None
+            best_match = -1
+            for a in feasible:
+                t, o = int(a[0]), int(a[1])
+                cand = env.status.copy()
+                cand[t] = 1
+                cand[o] = 0
+                ok, _ = topological_checks(env.g, cand)
+                if not ok:
+                    continue
+                match = int((cand == target).sum())
+                if match > best_match:
+                    best_match = match
+                    best_a = a
+            if best_a is None:
+                break
+            r = env.step(best_a)
+            seq.append(best_a)
+            obs = r.observation
+            if r.done:
+                break
+            # stop early if we have reached the target exactly
+            if int((env.status == target).sum()) == len(target):
+                break
+
+        sequences.append(seq)
+
+    return sequences
 
 
 def build_greedy_sequences(env: GraphDNREnv, solver, n_episodes: int = 10,
@@ -128,22 +197,16 @@ def build_greedy_sequences(env: GraphDNREnv, solver, n_episodes: int = 10,
         while not done:
             best, best_score = None, -1e18
             for a in env.feasible_actions():
-                r = env.step(a)
-                if r.info.get("invalid"):
+                # trial moves via evaluate(): no state, visited list or reward
+                # total is touched, and no revert solve is needed
+                res = env.evaluate(a)
+                if not res["valid"]:
                     continue
                 # teacher selects by the env reward (loss + voltage shaping):
                 # pure 1-step loss lookahead stalls in a local optimum
                 # (~152 kW on ieee33); the mixed objective escapes it
-                if r.reward > best_score:
-                    best_score, best = r.reward, a
-                # revert
-                t_, o_ = a
-                env.status[t_] = 0; env.status[o_] = 1
-                env.g.status = env.status
-                assert topological_checks(env.g, env.status)[0]
-                env.sol = solver.solve(env.g, env.status)
-                env.step_count -= 1
-                env.steps_since_improvement -= 1
+                if res["reward"] > best_score:
+                    best_score, best = res["reward"], a
             if best is None:
                 break
             r = env.step(best)

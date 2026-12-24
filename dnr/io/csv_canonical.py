@@ -5,6 +5,8 @@ column and the closest alias (Concept C22, Appendix A).
 """
 from __future__ import annotations
 
+import difflib
+import tempfile
 import zipfile
 from pathlib import Path
 
@@ -12,20 +14,24 @@ import numpy as np
 import pandas as pd
 
 from dnr.schema.contract import (ALIASES, BUS_TYPE_MAP, CANONICAL, SCHEMA_V1,
-                                 SCHEMA_V2, STATUS_MAP, TABLE_FILES, TIE_MAP,
+                                 SCHEMA_V2, PHASE_COLUMNS, STATUS_MAP, TABLE_FILES, TIE_MAP,
                                  V_BAND, NetworkTables, normalize_header)
 from dnr.schema.graph import NetworkMeta
 from dnr.schema import validate as V
 
 
+def _extract_zip(zip_path: Path) -> Path:
+    """Extract an upload zip into a fresh directory (never a stale one)."""
+    dest = Path(tempfile.mkdtemp(prefix=f"dnr_{zip_path.stem}_"))
+    with zipfile.ZipFile(zip_path) as z:
+        z.extractall(dest)
+    return dest
+
+
 def _resolve_files(upload_path: str | Path) -> dict[str, Path]:
     p = Path(upload_path)
     if p.is_file() and p.suffix.lower() == ".zip":
-        dest = p.with_suffix("")
-        if not dest.exists():
-            with zipfile.ZipFile(p) as z:
-                z.extractall(dest)
-        p = dest
+        p = _extract_zip(p)
     if not p.is_dir():
         raise V.ValidationError(f"upload path is neither a directory nor a zip: {p}")
     out = {}
@@ -42,7 +48,41 @@ def _resolve_files(upload_path: str | Path) -> dict[str, Path]:
     return out
 
 
-def _map_columns(df: pd.DataFrame, table: str) -> pd.DataFrame:
+def _read_excel_tables(path: Path) -> dict[str, pd.DataFrame]:
+    workbook = pd.ExcelFile(path)
+    sheets = {name.strip().lower(): name for name in workbook.sheet_names}
+    missing = {"bus", "branch", "config"} - sheets.keys()
+    if missing:
+        raise V.ValidationError(
+            f"Excel workbook is missing required sheets: {sorted(missing)} "
+            "(expected sheets named bus, branch, and config)")
+    return {table: pd.read_excel(workbook, sheet_name=sheets[table])
+            for table in ("bus", "branch", "config")}
+
+
+def _read_source_tables(upload_path: str | Path) -> dict[str, pd.DataFrame]:
+    p = Path(upload_path)
+    if p.is_file() and p.suffix.lower() == ".zip":
+        p = _extract_zip(p)
+
+    if p.is_file() and p.suffix.lower() == ".xlsx":
+        return _read_excel_tables(p)
+
+    if p.is_dir():
+        workbooks = [f for f in p.iterdir()
+                     if f.is_file() and f.suffix.lower() == ".xlsx"]
+        if workbooks:
+            if len(workbooks) != 1:
+                raise V.ValidationError(
+                    f"expected one .xlsx workbook in {p}, found {len(workbooks)}")
+            return _read_excel_tables(workbooks[0])
+
+    files = _resolve_files(p)
+    return {table: pd.read_csv(path) for table, path in files.items()}
+
+
+def _map_columns(df: pd.DataFrame, table: str,
+                 schema_version: str = SCHEMA_V1) -> pd.DataFrame:
     """Map source headers through the alias table; scale values; rename."""
     alias = ALIASES[table]
     out = df.copy()
@@ -63,11 +103,15 @@ def _map_columns(df: pd.DataFrame, table: str) -> pd.DataFrame:
                 "branch": {"branch_id", "phase_a", "phase_b", "phase_c"},
                 "config": set()}
     required = [c for c in CANONICAL[table] if c not in optional.get(table, set())]
+    if schema_version == SCHEMA_V2:
+        # a phase-aware upload must say which phases each bus and branch carries
+        required += PHASE_COLUMNS.get(table, [])
     miss = [c for c in required if c not in out.columns]
     if miss:
+        normalized = {normalize_header(s): s for s in df.columns}
         for m in miss:
-            best = min(df.columns,
-                       key=lambda s: abs(len(normalize_header(s)) - len(m)))
+            hit = difflib.get_close_matches(m, list(normalized), n=1, cutoff=0.0)
+            best = normalized[hit[0]] if hit else "(no columns)"
             raise V.ValidationError(
                 f"{table}: column '{m}' missing (nearest source header: '{best}')")
     return out
@@ -93,7 +137,14 @@ def _norm_tie(v) -> int:
 
 def _norm_type(v) -> str:
     s = str(v).strip().lower()
-    return BUS_TYPE_MAP.get(s, "pq")
+    if s in ("", "nan", "none"):             # blank cell: default PQ load bus
+        return "pq"
+    if s in BUS_TYPE_MAP:
+        return BUS_TYPE_MAP[s]
+    # an unknown type (e.g. a typo of "slack") must not silently become PQ
+    raise V.ValidationError(
+        f"bus type not understood: {v!r} (expected one of "
+        f"{sorted(set(BUS_TYPE_MAP.values()))} or a known alias)")
 
 
 def validate_and_load(upload_path: str | Path,
@@ -102,11 +153,10 @@ def validate_and_load(upload_path: str | Path,
     if schema_version not in (SCHEMA_V1, SCHEMA_V2):
         raise V.ValidationError(f"unknown schema_version: {schema_version}")
 
-    files = _resolve_files(upload_path)
-
-    bus = _map_columns(pd.read_csv(files["bus"]), "bus")
-    branch = _map_columns(pd.read_csv(files["branch"]), "branch")
-    config_df = _map_columns(pd.read_csv(files["config"]), "config")
+    source_tables = _read_source_tables(upload_path)
+    bus = _map_columns(source_tables["bus"], "bus", schema_version)
+    branch = _map_columns(source_tables["branch"], "branch", schema_version)
+    config_df = _map_columns(source_tables["config"], "config", schema_version)
 
     # ---- normalize value domains
     bus["bus_id"] = bus["bus_id"].astype(int)
@@ -150,8 +200,11 @@ def validate_and_load(upload_path: str | Path,
     meta = NetworkMeta(base_mva=base_mva, base_kv=config["base_kv"],
                        slack_bus=slack, v_band=V_BAND,
                        schema_version=schema_version, source=str(upload_path))
-    tables = NetworkTables(bus=bus[CANONICAL["bus"]],
-                           branch=branch[CANONICAL["branch"]], config=config,
+    extra_bus = PHASE_COLUMNS["bus"] if schema_version == SCHEMA_V2 else []
+    extra_br = PHASE_COLUMNS["branch"] if schema_version == SCHEMA_V2 else []
+    tables = NetworkTables(bus=bus[CANONICAL["bus"] + extra_bus],
+                           branch=branch[CANONICAL["branch"] + extra_br],
+                           config=config,
                            pd_pu=pd_pu, qd_pu=qd_pu,
                            schema_version=schema_version, source=str(upload_path))
     return tables, meta

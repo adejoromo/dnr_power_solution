@@ -74,3 +74,34 @@ class GNNEncoder(nn.Module):
             ends = torch.cat([h[src[:E]], h[dst[:E]]], dim=1)     # (E, 2d)
             z = F.relu(self.upd_edge(z) + self.link_edge(ends))
         return h, z
+
+
+class FlatEncoder(nn.Module):
+    """Ablation arm A1: the same inputs and outputs as GNNEncoder, no message passing.
+
+    Node and edge embeddings come from their own features only, so the model
+    cannot propagate information along the feeder. Same schema masking and the
+    same (H, Z) interface, so the policy head works unchanged.
+    """
+
+    def __init__(self, d: int = 32, layers: int = 0,
+                 fn_max: int = FN_MAX, fe_max: int = FE_MAX):
+        super().__init__()
+        self.d, self.layers = d, 0               # no propagation layers
+        self.fn_max, self.fe_max = fn_max, fe_max
+        self.in_node = nn.Linear(fn_max, d)
+        self.in_edge = nn.Linear(fe_max, d)
+
+    def forward(self, node_feats, edge_feats, edge_index):
+        N, fn = node_feats.shape
+        E, fe = edge_feats.shape
+        assert edge_index.shape[1] == 2 * E, "edge_index must hold both directions"
+        device = node_feats.device
+        xpad = torch.zeros(N, self.fn_max, device=device)
+        xpad[:, :fn] = node_feats
+        mn, _ = GNNEncoder.schema_mask(fn, fe, device)
+        h = F.relu(self.in_node(xpad * mn))
+        zpad = torch.zeros(E, self.fe_max, device=device)
+        zpad[:, :fe] = edge_feats
+        z = F.relu(self.in_edge(zpad))
+        return h, z

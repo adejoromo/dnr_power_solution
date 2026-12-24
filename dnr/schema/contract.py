@@ -15,6 +15,9 @@ import pandas as pd
 # ---------------------------------------------------------------- constants
 
 V_BAND = (0.95, 1.05)  # pu, single source of truth (Concept C3)
+# literature optimum of the IEEE 33-bus base case (Baran-Wu, 5 ties). Used only
+# to report gaps, never as a training target.
+KNOWN_OPTIMUM_IEEE33_KW = 139.55  # kW
 
 SCHEMA_V1 = "v1_balanced"
 SCHEMA_V2 = "v2_phase_aware"

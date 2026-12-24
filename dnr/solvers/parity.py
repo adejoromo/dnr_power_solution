@@ -67,3 +67,48 @@ def parity_check(backend_a, backend_b, scenarios, tolerances=None) -> ParityRepo
         if not (a.converged and b.converged):
             rep.add(name, "converged", int(a.converged), int(b.converged), 0)
     return rep
+
+
+class ParityError(RuntimeError):
+    """The parity gate failed (or was required and could not run)."""
+
+
+def run_parity_gate(tables, g, mode: str = "if_available") -> dict:
+    """ALG 6 as a gate a run must pass before it trains.
+
+    Compares the sweep oracle with the independent Newton-Raphson backend on
+    the base state and on one reconfigured state. Returns a record for the run
+    manifest. ``mode``:
+      require       the gate must run and pass; a missing backend is an error
+      if_available  run it when pandapower is installed, record 'skipped' if not
+      skip          do not run it (recorded as skipped, never as passed)
+    A failing comparison always raises: solver drift must stop the run.
+    """
+    if mode not in ("require", "if_available", "skip"):
+        raise ValueError(f"parity mode must be require|if_available|skip, got {mode!r}")
+    if mode == "skip":
+        return {"status": "skipped", "reason": "mode=skip", "failures": []}
+    try:
+        from .pandapower_backend import PandapowerBackend
+    except ImportError as e:
+        if mode == "require":
+            raise ParityError(f"parity gate required but no second backend: {e}") from e
+        return {"status": "skipped", "reason": f"no second backend ({e})",
+                "failures": []}
+
+    import numpy as np
+    from .base import feasible_pairs
+    from .bfs_balanced import BFSSweepSolver
+
+    scenarios = [("base", g, None, {"tables": tables})]
+    pairs = feasible_pairs(g, g.status)
+    if pairs:
+        t, o = pairs[0]
+        s = np.asarray(g.status, dtype=int).copy()
+        s[t], s[o] = 1, 0
+        scenarios.append(("one_exchange", g, s, {"tables": tables}))
+    rep = parity_check(BFSSweepSolver(), PandapowerBackend(), scenarios)
+    if not rep.gate:
+        raise ParityError("backend parity failed: " + "; ".join(rep.failures))
+    return {"status": "passed", "reason": "", "failures": [],
+            "scenarios": [n for n, *_ in scenarios], "tolerances": dict(TOLERANCES)}

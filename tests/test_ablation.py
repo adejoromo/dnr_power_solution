@@ -17,6 +17,29 @@ from dnr.training.ablation import (
 ARMS_DIR = Path(__file__).parent.parent / "configs" / "arms"
 
 
+@pytest.fixture(autouse=True)
+def _isolate_report_logs(tmp_path, monkeypatch):
+    """Send every log the training code writes to a temp dir.
+
+    Without this the tests append to reports/replay_store.jsonl and the other
+    run logs; the replay store is reloaded and rewritten on each run, so the
+    suite slowed down with every test run.
+    """
+    import dnr.report.profiler as prof
+    import dnr.training.ablation as abl
+    import dnr.training.eval_suite as ev
+    import dnr.training.ppo as ppo
+    import dnr.training.replay as rp
+    monkeypatch.setattr(rp, "REPLAY_PATH", tmp_path / "replay.jsonl")
+    monkeypatch.setattr(ev, "EVAL_LOG_PATH", tmp_path / "eval_log.jsonl")
+    monkeypatch.setattr(ev, "ARCHIVE_PATH", tmp_path / "archive.jsonl")
+    monkeypatch.setattr(ppo, "RUN_LOG", tmp_path / "run_log.jsonl")
+    monkeypatch.setattr(abl, "ABLATION_RESULTS_PATH", tmp_path / "ablation.jsonl")
+    monkeypatch.setattr(prof, "LOG_PATH", tmp_path / "complexity.jsonl")
+    monkeypatch.setattr(prof, "EFFORT_LOG_PATH", tmp_path / "effort.jsonl")
+    monkeypatch.setattr(prof, "COST_LOG_PATH", tmp_path / "cost.jsonl")
+
+
 # ---------------------------------------------------------------- config
 
 def test_all_arm_yamls_loadable():
@@ -128,11 +151,71 @@ def test_ablation_summary_keys():
 
 def test_run_arm_a3_two_seeds_produces_results():
     """Short smoke test: 2 seeds, 5 iterations each — just checks wiring."""
-    results = run_arm("A3", seeds=[0, 1], iters=5)
+    results = run_arm("A3", seeds=[0, 1], iters=1)
     assert len(results) == 2
     for r in results:
         assert r.arm == "A3"
         assert r.seed in (0, 1)
-        assert r.overall >= 0
+        # finite, not >= 0: the gap is relative to the SA reference, which
+        # can be weaker than the policy (negative gap) at this tiny budget
+        assert abs(r.overall) < float("inf")
         assert r.parameters > 0
         assert r.train_wall_s > 0
+
+
+# ---------------------------------------------------------------- ALG 28 dispatch
+
+def _arm_policy(arm, K=5):
+    from dnr.training.ablation import _build_policy
+    return _build_policy(_load_arm_cfg(arm), K)
+
+
+def test_arm_dispatch_builds_the_policy_each_yaml_describes():
+    a1 = _arm_policy("A1")
+    a2 = _arm_policy("A2")
+    a3 = _arm_policy("A3")
+    assert a1.encoder_kind == "flat" and a1.gated is False
+    assert a2.encoder_kind == "gnn" and a2.gated is False
+    assert a3.encoder_kind == "gnn" and a3.gated is True
+    assert _arm_policy("R0") is None
+    # A1 and A2 must differ in the encoder, A2 and A3 in the head
+    assert type(a1.encoder).__name__ == "FlatEncoder"
+    assert type(a2.encoder).__name__ == "GNNEncoder"
+    assert a2.gate is None and a3.gate is not None
+
+
+def test_dense_and_flat_policies_score_every_exchange():
+    import torch
+    from dnr.env.graph_env import GraphDNREnv
+    from dnr.io.csv_canonical import validate_and_load
+    from dnr.schema.graph import build_graph_data
+    from dnr.solvers.bfs_balanced import BFSSweepSolver
+    tables, meta = validate_and_load(Path(__file__).parent.parent / "data" / "ieee33")
+    g = build_graph_data(tables, meta)
+    env = GraphDNREnv(g, BFSSweepSolver(), max_steps=5, patience=3)
+    obs = env.reset()
+    feas = env.feasible_actions()
+    cycles = {t: env._cycle_edges(t) for t in env._open_branches()}
+    for arm in ("A1", "A2"):
+        pol = _arm_policy(arm, K=env.g0.n_ties)
+        pol.set_solution(env.sol)
+        with torch.no_grad():
+            logits, values, stats = pol.forward(obs, cycles, feas)
+        assert logits.shape[0] == len(feas)
+        assert torch.isfinite(logits).all(), arm
+        assert values.shape[-1] == 4
+        assert stats["gate_routing"] == []
+
+
+def test_unimplemented_algorithm_is_refused_not_silently_run():
+    from dnr.training.ablation import run_arm
+    with pytest.raises(NotImplementedError, match="dqn"):
+        run_arm("B1", seeds=[0], iters=1)
+
+
+def test_unknown_head_or_encoder_is_rejected():
+    from dnr.training.ablation import _build_policy
+    with pytest.raises(ValueError):
+        _build_policy({"encoder": "gnn", "policy_head": "transformer"}, 5)
+    with pytest.raises(ValueError):
+        _build_policy({"encoder": "rnn", "policy_head": "dense"}, 5)

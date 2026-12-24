@@ -4,6 +4,7 @@ Checks: SA finds a configuration better than the baseline; MILP refuses
 above the size threshold; attribution runs without errors and returns one
 fingerprint per expert with the correct shape; gap labels are correct.
 """
+import os
 from pathlib import Path
 
 import numpy as np
@@ -69,7 +70,7 @@ def test_sa_different_seeds_explore(setup):
 
 # ---------------------------------------------------------------- ALG 17
 
-def test_milp_runs_on_33bus(setup):
+def test_exact_reference_runs_on_33bus(setup):
     tables, _, g, _ = setup
     res = milp_reference(g, tables)
     # near-exact enumeration should find a configuration better than baseline
@@ -96,25 +97,53 @@ def test_milp_refuses_above_threshold(setup):
     assert "threshold" in res.solver_status.lower() or "n_buses" in res.solver_status
 
 
-def test_audit_reference_dispatches_correctly(setup):
+def test_audit_reference_reaches_ieee33_optimum(setup):
     tables, _, g, loops = setup
-    res = audit_reference(g, tables, loops, n_buses_threshold=100)
-    # 33 buses < 100 -> near-exact enumeration
-    assert res.gap_label in ("near-exact", "heuristic")
-    assert res.P_loss_kw > 0
+    res = audit_reference(g, tables, loops, sa_budget=3000, seed=0)
+    assert res.gap_label == "heuristic"
+    # exact optimum on this data is 139.551 kW (enumeration, see below)
+    assert res.P_loss_kw < 139.6, res.P_loss_kw
 
-    res_sa = audit_reference(g, tables, loops, n_buses_threshold=10)
-    # force SA path
-    assert res_sa.gap_label == "heuristic"
+
+def test_lns_reaches_ieee33_optimum_from_default(setup):
+    from dnr.audit.heuristic_ref import lns_reference
+    _, _, g, _ = setup
+    res = lns_reference(g, g.status, budget=3000, seed=0)
+    assert res.gap_label == "heuristic"
+    assert res.P_loss_kw < 139.6, res.P_loss_kw
+    assert np.count_nonzero(res.status) == g.n_buses - 1
+
+
+def test_acyclic_detects_loop(setup):
+    from dnr.audit.heuristic_ref import _acyclic
+    _, _, g, _ = setup
+    assert _acyclic(g, g.status)
+    looped = g.status.copy()
+    looped[np.asarray(g.tie_mask, dtype=np.int64)] = 1   # close every tie: loops appear
+    assert not _acyclic(g, looped)
+
+
+@pytest.mark.skipif(os.environ.get("DNR_SLOW_TESTS") != "1",
+                    reason="complete enumeration takes ~3 min; set DNR_SLOW_TESTS=1")
+def test_complete_enumeration_matches_ieee33_optimum(setup):
+    from dnr.audit.enum_ref import enumerate_radial_optimum
+    _, _, g, _ = setup
+    res = enumerate_radial_optimum(g)
+    assert res.gap_label == "exact"
+    assert abs(res.P_loss_kw - 139.551) < 0.01, res.P_loss_kw
+    assert np.count_nonzero(res.status) == g.n_buses - 1
 
 
 # ---------------------------------------------------------------- ALG 19
 
-def test_attribution_returns_one_fingerprint_per_expert(setup, env):
+def test_attribution_returns_one_fingerprint_per_routed_loop(setup, env):
     _, _, g, _ = setup
     pol = LoopGateMoE(K=5, d=16)
     report = attribution_fingerprint(pol, env, n_scenarios=2)
-    assert len(report.fingerprints) == 5
+    # one fingerprint per open branch that was routed at least once
+    assert 1 <= len(report.fingerprints) <= 5 * 2 * env.max_steps
+    tie_ids = [fp.tie_edge for fp in report.fingerprints]
+    assert len(set(tie_ids)) == len(tie_ids)        # no duplicate loops
     for fp in report.fingerprints:
         assert len(fp.mean_sensitivity) == 8   # 4 node + 4 edge features
         assert np.isfinite(fp.mean_sensitivity).all()

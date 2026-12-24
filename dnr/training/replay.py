@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 import random
 from collections import defaultdict
-from dataclasses import dataclass, asdict
+from dataclasses import dataclass, asdict, field
 from pathlib import Path
 
 import numpy as np
@@ -36,46 +36,67 @@ class ReplayTransition:
     reward: float
     reward_comp: list   # per-objective
     done: bool
+    tie_count: int = 0
+    # full tie list (expert slots); empty for records written before it existed
+    tie_mask: list = field(default_factory=list)
+    # bus voltages the policy saw, as [re, im] pairs (JSON-safe); empty for
+    # records written before this field existed
+    sol_v: list = field(default_factory=list)
 
 
 class ReplayStore:
     """Append-only experience store across networks, profiles and policy versions."""
 
     def __init__(self, max_size: int = 20_000, beta0: float = 0.4,
-                 path: Path = REPLAY_PATH):
+                 path: Path | None = None):
         self.max_size = max_size
         self.beta0 = beta0
-        self.path = path
+        # resolved at call time, so tests can redirect REPLAY_PATH
+        self.path = Path(path) if path is not None else REPLAY_PATH
+        if max_size < 1:
+            raise ValueError("max_size must be at least 1")
         self._buf: list[ReplayTransition] = []
+        self._seq: list[int] = []                 # insertion number per slot
         self._strata: dict[str, list[int]] = defaultdict(list)
         self._n_added = 0
 
     def add(self, tr: ReplayTransition) -> None:
-        idx = len(self._buf)
-        if idx >= self.max_size:
-            # evict oldest from its stratum
-            oldest_key = min(self._strata, key=lambda k: self._strata[k][0])
-            old_idx = self._strata[oldest_key].pop(0)
-            self._buf[old_idx] = tr
-            idx = old_idx
-        else:
-            self._buf.append(tr)
-        key = f"{tr.network_id}::{tr.profile_id}"
-        self._strata[key].append(idx)
         self._n_added += 1
+        key = f"{tr.network_id}::{tr.profile_id}"
+        if len(self._buf) < self.max_size:
+            idx = len(self._buf)
+            self._buf.append(tr)
+            self._seq.append(self._n_added)
+        else:
+            # evict the globally oldest transition: the front of each
+            # non-empty stratum is that stratum's oldest (lists stay in
+            # insertion order), so compare those fronts by insertion number
+            live = [k for k, slots in self._strata.items() if slots]
+            oldest_key = min(live, key=lambda k: self._seq[self._strata[k][0]])
+            idx = self._strata[oldest_key].pop(0)
+            self._buf[idx] = tr
+            self._seq[idx] = self._n_added
+        self._strata[key].append(idx)
 
-    def add_from_store(self, store, network_id: str, profile_id: str,
-                       policy_version: int) -> None:
+    def add_from_store(self, store, network_id: str = "", profile_id: str = "",
+                       policy_version: int = 0) -> None:
         """Add transitions from a sampler store to the replay buffer."""
         for t in store:
             self.add(ReplayTransition(
-                network_id=network_id, profile_id=profile_id,
+                # an explicit caller label wins; otherwise the transition's own
+                network_id=network_id or t.network_id,
+                profile_id=profile_id or t.profile_id,
                 policy_version=policy_version,
                 node=t.node.tolist(), edge=t.edge.tolist(),
                 eidx=t.eidx.tolist(), cycles={str(k): v for k, v in t.cycles.items()},
                 feasible=t.feasible, action_idx=t.action_idx,
                 logp=t.logp, reward=t.reward,
-                reward_comp=t.reward_comp, done=t.done))
+                reward_comp=t.reward_comp, done=t.done,
+                tie_count=t.tie_count,
+                tie_mask=([] if t.tie_mask is None
+                          else [int(x) for x in t.tie_mask]),
+                sol_v=([] if t.sol_v is None
+                       else [[float(c.real), float(c.imag)] for c in t.sol_v])))
 
     def sample(self, n: int) -> tuple[list[ReplayTransition], np.ndarray]:
         """Stratified sample of n transitions with IS weights.
@@ -83,16 +104,18 @@ class ReplayStore:
         Returns (transitions, weights) where weights are normalized to max=1.
         Beta is annealed from beta0 toward 1 over the life of the store.
         """
-        if len(self._buf) == 0:
+        if n <= 0 or len(self._buf) == 0:
             return [], np.array([])
+        n = min(n, len(self._buf))
 
         beta = min(1.0, self.beta0 + (1.0 - self.beta0) *
                    self._n_added / max(self.max_size, 1))
 
         keys = [k for k in self._strata if self._strata[k]]
-        n_per = max(1, n // len(keys))
+        sampled_keys = random.sample(keys, min(n, len(keys)))
+        n_per = max(1, n // len(sampled_keys))
         indices = []
-        for k in keys:
+        for k in sampled_keys:
             pool = self._strata[k]
             take = min(n_per, len(pool))
             indices.extend(random.sample(pool, take))

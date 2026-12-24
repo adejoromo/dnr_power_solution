@@ -80,16 +80,30 @@ def _load_arm_cfg(arm: str) -> dict:
     return yaml.safe_load(p.read_text(encoding="utf-8"))
 
 
+ARM_HEADS = ("loop_gate_moe", "dense")
+ARM_ENCODERS = ("gnn", "flat")
+
+
 def _build_policy(cfg: dict, K: int):
+    """Build the policy an arm's YAML describes (ALG 28).
+
+    encoder     : gnn | flat           (flat = no message passing)
+    policy_head : loop_gate_moe | dense (dense = no gate, no loop features)
+    R0 (encoder: none) has no policy.
+    """
     from dnr.models.policy import LoopGateMoE
-    import torch
     enc = cfg.get("encoder", "gnn")
     head = cfg.get("policy_head", "dense")
     d = int(cfg.get("d_model", 32))
     layers = int(cfg.get("n_layers", 2))
     if enc == "none":
         return None
-    return LoopGateMoE(K=K, d=d, layers=layers)
+    if enc not in ARM_ENCODERS:
+        raise ValueError(f"arm encoder {enc!r} is not implemented; use {ARM_ENCODERS}")
+    if head not in ARM_HEADS:
+        raise ValueError(f"arm policy_head {head!r} is not implemented; use {ARM_HEADS}")
+    return LoopGateMoE(K=K, d=d, layers=layers, encoder=enc,
+                       gated=(head == "loop_gate_moe"))
 
 
 def _run_reference(cfg: dict, env_factory, seeds: list[int]) -> list[ArmResult]:
@@ -144,10 +158,19 @@ def run_arm(arm: str, seeds: list[int] | None = None,
     from dnr.training.train_loop import train_full
     import torch
 
+    algorithm = cfg.get("algorithm", "ppo")
+    if algorithm != "ppo":
+        # B1/B2 name DQN, which is not implemented. Running them with PPO
+        # would present a different algorithm under the DQN label.
+        raise NotImplementedError(
+            f"arm {arm}: algorithm {algorithm!r} is not implemented (only 'ppo')")
+
     results = []
     for seed in seeds:
         torch.manual_seed(seed)
-        env = env_factory("ieee33", 1.0, seed)
+        # training seed range is disjoint from the frozen suite seeds (0-42),
+        # so no evaluation scenario is also a training scenario
+        env = env_factory("ieee33", 1.0, 1000 + seed)
         K = env.g0.n_ties
         policy = _build_policy(cfg, K)
         if policy is None:
@@ -158,6 +181,7 @@ def run_arm(arm: str, seeds: list[int] | None = None,
         t0 = time.perf_counter()
         bc_on = cfg.get("bc_warmstart", False)
         history = train_full(env, policy,
+                              bc_warmstart=bool(cfg.get("bc_warmstart", False)),
                               iterations=iters,
                               steps_per_iter=max(1, eval_budget // 10),
                               lr=1e-3, epochs=3, seed=seed,

@@ -408,7 +408,7 @@ def train_on_datasets(dataset_names: list[str], iters: int, seed: int) -> None:
 
     done = False
     while not done:
-        cycles  = {t: env33._cycle_edges(t) for t in env33._open_ties()}
+        cycles  = {t: env33._cycle_edges(t) for t in env33._open_branches()}
         feasible = env33.feasible_actions()
         if not feasible: break
         pol.set_solution(env33.sol)

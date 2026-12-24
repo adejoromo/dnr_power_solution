@@ -1,0 +1,10 @@
+Traceback (most recent call last):
+  File "C:\Users\Victoria Adejoro\Documents\dnr_power_solution\tmp\runner.py", line 31, in <module>
+    OUT.write_text(content, encoding="utf-8")
+  File "C:\Users\Victoria Adejoro\AppData\Local\Programs\Python\Python311\Lib\pathlib.py", line 1078, in write_text
+    with self.open(mode='w', encoding=encoding, errors=errors, newline=newline) as f:
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\Victoria Adejoro\AppData\Local\Programs\Python\Python311\Lib\pathlib.py", line 1044, in open
+    return io.open(self, mode, buffering, encoding, errors, newline)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+PermissionError: [Errno 13] Permission denied: 'c:\\Users\\Victoria Adejoro\\Documents\\dnr_power_solution\\tmp\\run_results.txt'

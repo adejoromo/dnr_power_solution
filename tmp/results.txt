@@ -1,0 +1,24 @@
+.........................s.............................................. [ 58%]
+..................................................F.                     [100%]
+================================== FAILURES ===================================
+________________ test_reference_map_solves_each_profile_scale _________________
+tests\test_training_alg13_16.py:242: in test_reference_map_solves_each_profile_scale
+    assert seen_scales == list(scales)
+E   assert [] == [0.5, 1.0, 1.5]
+E     
+E     Right contains 3 more items, first extra item: 0.5
+E     Use -v to get more diff
+============================== warnings summary ===============================
+tests/test_review_fixes.py::test_stored_transition_reproduces_rollout_logprob
+  c:\Users\Victoria Adejoro\Documents\dnr_power_solution\tests\test_review_fixes.py:102: UserWarning: Converting a tensor with requires_grad=True to a scalar may lead to unexpected behavior.
+  Consider using tensor.detach() first. (Triggered internally at C:\actions-runner\_work\pytorch\pytorch\torch\csrc\autograd\generated\python_variable_methods.cpp:821.)
+    logp_new = float(torch.log_softmax(logits, dim=0)[tr.action_idx])
+
+tests/test_service.py::test_root_endpoint
+  c:\Users\Victoria Adejoro\Documents\dnr_power_solution\.venv\Lib\site-packages\fastapi\testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+    from starlette.testclient import TestClient as TestClient  # noqa
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ===========================
+FAILED tests/test_training_alg13_16.py::test_reference_map_solves_each_profile_scale
+1 failed, 122 passed, 1 skipped, 2 warnings in 4362.05s (1:12:42)

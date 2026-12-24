@@ -10,6 +10,7 @@ requires-python = ">=3.10"
 dependencies = [
     "numpy",
     "pandas",
+    "openpyxl",
     "scipy",
     "torch",
     "pandapower",
@@ -23,7 +24,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dss = ["dss-python"]       # OpenDSS backend (ALG 6 parity, EPRI circuits)
-dev = ["pytest", "ruff", "mypy"]
+dev = ["pytest", "httpx", "ruff", "mypy"]   # httpx: starlette TestClient in tests/test_service.py
 
 [project.scripts]
 dnr = "dnr.cli:main"

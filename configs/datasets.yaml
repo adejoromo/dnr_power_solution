@@ -1,0 +1,135 @@
+# Dataset catalogue: every network the system can load by name.
+#
+# ─── HOW TO ADD A NETWORK ──────────────────────────────────────────────────
+# 1. Place the CSV files (bus.csv, branch.csv, config.csv) in data/<name>/
+#    OR point `path` at an .xlsx workbook or a .zip archive.
+# 2. Add an entry below with the correct role and format.
+# 3. Run `dnr datasets` to verify the entry loads.
+#
+# ─── HOW TO ADD A NEW DATA FORMAT ──────────────────────────────────────────
+# 1. Write a detect(path) and load(path, schema_version) function.
+# 2. Call register_format(name, detect, load) in dnr/io/registry.py.
+# 3. Set `format: <name>` on the entry below (or leave `auto` to detect).
+#
+# ─── ROLES ─────────────────────────────────────────────────────────────────
+#   train       joins the curriculum pool (ALG 15)
+#   heldout     never trained on; used by frozen-suite transfer axis (ALG 16)
+#   validation  loadable for checks, in neither of the above
+#
+# ─── SCHEMA VERSIONS ───────────────────────────────────────────────────────
+#   v1_balanced      single-phase equivalent (default, all current datasets)
+#   v2_phase_aware   three-phase; upload must carry phase columns (future)
+
+datasets:
+
+  # ─── ACTIVE — ready for training ───────────────────────────────────────
+
+  ieee33:
+    path: data/ieee33
+    role: train
+    format: auto
+    schema_version: v1_balanced
+    notes: >
+      Baran-Wu 33-bus benchmark, 12.66 kV, 5 tie switches.
+      Near-exact optimum 139.55 kW (depth-2 enumeration; matches literature).
+      Base-case loss ~202.7 kW; v_min ~0.913 pu at base load.
+
+  ieee69:
+    path: data/ieee69
+    role: heldout
+    format: auto
+    schema_version: v1_balanced
+    notes: >
+      69-bus radial feeder, 12.66 kV, 5 tie switches.
+      Held out as transfer probe; optimum not yet verified against literature.
+      Bus numbering must be checked before claiming any gap figure.
+
+  european_lv_main:
+    path: data/european_lv_main
+    role: validation
+    format: auto
+    schema_version: v1_balanced
+    notes: >
+      IEEE European LV test feeder converted to balanced single-phase equivalent.
+      Load as validation dataset only: the conversion is approximate and the
+      original data is three-phase asymmetric.
+
+  # ─── PIPELINE — conversion done, needs validation before training ───────
+  #
+  # To activate: uncomment the entry and set `enabled: true`.
+  # To add: follow the pattern above and set role/format appropriately.
+
+  # ieee33_pandapower:        # pandapower built-in; export via io/pandapower_io.py
+  #   path: data/ieee33_pp
+  #   role: validation
+  #   format: auto
+  #   enabled: false
+  #   notes: Cross-check source: pandapower.networks.case33bw() converted to CSV.
+
+  # ieee69_pandapower:
+  #   path: data/ieee69_pp
+  #   role: validation
+  #   format: auto
+  #   enabled: false
+  #   notes: Cross-check source: pandapower.networks.case69() converted to CSV.
+
+  # ─── PLANNED — raw data present, converter not yet written ─────────────
+  #
+  # Raw data lives under data/raw/. Each entry notes the converter script
+  # and the blocker preventing activation.
+
+  # epri_ckt5:
+  #   path: data/epri_ckt5
+  #   role: heldout
+  #   format: opendss
+  #   enabled: false
+  #   notes: >
+  #     EPRI Ckt5 (OpenDSS). Raw DSS files at data/raw/epri/EPRITestCircuits/ckt5/.
+  #     Blocker: OpenDSS units bug in dss_io.py impedance conversion; parity
+  #     gate fails until units_fix branch is merged.
+
+  # epri_ckt7:
+  #   path: data/epri_ckt7
+  #   role: heldout
+  #   format: opendss
+  #   enabled: false
+  #   notes: EPRI Ckt7 (OpenDSS). Same blocker as epri_ckt5.
+
+  # epri_ckt24:
+  #   path: data/epri_ckt24
+  #   role: heldout
+  #   format: opendss
+  #   enabled: false
+  #   notes: EPRI Ckt24 (OpenDSS). Same blocker as epri_ckt5.
+
+  # ieee_8500:
+  #   path: data/ieee_8500
+  #   role: heldout
+  #   format: opendss
+  #   enabled: false
+  #   notes: >
+  #     IEEE PES 8500-node feeder. Raw CSV at data/raw/ieee_pes/8500node/.
+  #     Needs a dedicated converter: 8500 nodes is above the MILP threshold
+  #     so only SA reference is used. Requires SimBench or recording fuel for
+  #     a realistic load profile.
+
+  # simbench_lv:
+  #   path: data/simbench_lv
+  #   role: train
+  #   format: auto          # simbench exports canonical CSV via simbench package
+  #   enabled: false
+  #   notes: >
+  #     German SimBench LV grid with full-year load/generation time series.
+  #     Install: pip install simbench. ODbL license requires attribution.
+  #     Converter: scripts/convert_simbench.py (not yet written).
+
+  # cigre_mv:
+  #   path: data/cigre_mv
+  #   role: train
+  #   format: auto
+  #   enabled: false
+  #   notes: >
+  #     CIGRE medium-voltage benchmark network, pandapower built-in.
+  #     Export: python -c "from dnr.io.pandapower_io import export_to_csv;
+  #                        export_to_csv('cigre_mv', 'data/cigre_mv')"
+  #     Then set enabled: true.

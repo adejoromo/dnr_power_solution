@@ -48,19 +48,26 @@ def cycle_edges(g, status, tie: int) -> list[int]:
     return edges
 
 
+def open_branches(g, status) -> list[int]:
+    """Every open branch: the K loop-closing candidates of the current state.
+
+    Any branch may be switched, tie or regular, so the open set is not the
+    tie list. Its size is always K = E - (N - 1).
+    """
+    return [t for t in range(g.n_edges) if status[t] == 0]
+
+
 def feasible_pairs(g, status) -> list[tuple[int, int]]:
-    """All (tie, open-candidate) exchanges valid from this status (C6)."""
+    """All (close, open) exchanges valid from this status (C6).
+
+    close: any open branch t; open: any closed branch on t's cycle. Matroid
+    basis exchange keeps the result a spanning tree, so every pair is radial.
+    """
     actions = []
-    for t in range(g.n_edges):
-        if g.is_tie[t] == 1 and status[t] == 0:
-            for e in cycle_edges(g, status, t):
-                actions.append((t, e))
+    for t in open_branches(g, status):
+        for e in cycle_edges(g, status, t):
+            actions.append((t, e))
     return actions
-
-
-def open_ties(g, status) -> list[int]:
-    return [t for t in range(g.n_edges)
-            if g.is_tie[t] == 1 and status[t] == 0]
 
 
 @dataclass
@@ -74,6 +81,9 @@ class Solution:
     band_fraction: float = 0.0          # fraction of buses inside the band
     converged: bool = False
     sweeps: int = 0
+    tol_v: float = 0.0                  # voltage tolerance the solve used (pu)
+    tol_s: float = 0.0                  # power tolerance the solve used (pu)
+    solver: str = ""                    # backend name + version, for provenance
     valid: bool = False                 # structural verdict (ALG 5)
     reason: str = ""
 
@@ -96,6 +106,7 @@ def topological_checks(g: GraphData, switch_states) -> tuple[bool, str]:
     closed = [i for i in range(g.n_edges) if status[i] == 1]
 
     parent = list(range(n))
+    size = [1] * n                      # union by size + path halving: O(E α(N))
 
     def find(x: int) -> int:
         while parent[x] != x:
@@ -107,7 +118,10 @@ def topological_checks(g: GraphData, switch_states) -> tuple[bool, str]:
         a, b = int(g.edge_index[0, e]), int(g.edge_index[1, e])
         ra, rb = find(a), find(b)
         if ra != rb:
-            parent[ra] = rb
+            if size[ra] < size[rb]:
+                ra, rb = rb, ra
+            parent[rb] = ra
+            size[ra] += size[rb]
 
     root_comp = find(g.bus_pos(g.meta.slack_bus))
     islands = [i for i in range(n) if find(i) != root_comp]

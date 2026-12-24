@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import torch
@@ -23,7 +24,8 @@ RUN_LOG = ROOT / "reports" / "run_log.jsonl"
 
 
 def gae(rewards: np.ndarray, values: np.ndarray, dones: np.ndarray,
-        gamma: float = 0.95, lam: float = 0.95) -> tuple:
+        gamma: float = 0.95, lam: float = 0.95,
+        last_value: float = 0.0) -> tuple:
     """Generalized Advantage Estimation (ALG 12, Concept C10).
 
     A_t = sum_{l=0}^{inf} (gamma * lam)^l * delta_{t+l}
@@ -34,6 +36,7 @@ def gae(rewards: np.ndarray, values: np.ndarray, dones: np.ndarray,
     rewards : (T,) scalar reward per step
     values  : (T,) baseline value estimates V(s_t) from the critic
     dones   : (T,) episode boundary flags
+    last_value : value estimate after the final transition when nonterminal
     gamma   : discount factor
     lam     : GAE lambda (0 = TD(0), 1 = Monte Carlo)
 
@@ -46,7 +49,9 @@ def gae(rewards: np.ndarray, values: np.ndarray, dones: np.ndarray,
     adv = np.zeros(T, dtype=np.float64)
     last_gae = 0.0
     for t in reversed(range(T)):
-        next_v = values[t + 1] if t + 1 < T and not dones[t] else 0.0
+        next_v = values[t + 1] if t + 1 < T else last_value
+        if dones[t]:
+            next_v = 0.0
         delta = rewards[t] + gamma * next_v - values[t]
         last_gae = delta + gamma * lam * (0.0 if dones[t] else last_gae)
         adv[t] = last_gae
@@ -56,7 +61,8 @@ def gae(rewards: np.ndarray, values: np.ndarray, dones: np.ndarray,
 
 def gae_multi_objective(components: np.ndarray, values_per_obj: np.ndarray,
                         dones: np.ndarray,
-                        gamma: float = 0.95, lam: float = 0.95) -> tuple:
+                        gamma: float = 0.95, lam: float = 0.95,
+                        last_values: np.ndarray | None = None) -> tuple:
     """GAE applied independently to each reward objective.
 
     components      : (T, n_obj) per-objective reward components
@@ -71,10 +77,12 @@ def gae_multi_objective(components: np.ndarray, values_per_obj: np.ndarray,
     T, n_obj = components.shape
     R_comp = np.zeros((T, n_obj), dtype=np.float64)
     adv_total = np.zeros(T, dtype=np.float64)
+    if last_values is None:
+        last_values = np.zeros(n_obj, dtype=np.float64)
     for obj in range(n_obj):
         adv_obj, ret_obj = gae(
             components[:, obj], values_per_obj[:, obj], dones,
-            gamma=gamma, lam=lam)
+            gamma=gamma, lam=lam, last_value=last_values[obj])
         R_comp[:, obj] = ret_obj
         adv_total += adv_obj          # sum advantages across objectives
     return adv_total, R_comp
@@ -101,8 +109,18 @@ def ppo_update(store, policy: "LoopGateMoE", lr: float = 3e-4,
     # GAE advantage estimation (ALG 12 / Concept C10)
     # Uses per-objective value heads for multi-objective advantage
     A, R_comp = gae_multi_objective(comps, values_old, dones,
-                                     gamma=gamma, lam=lam)
-    A = (A - A.mean()) / (A.std() + 1e-8)
+                                     gamma=gamma, lam=lam,
+                                     last_values=np.asarray(
+                                         store[-1].next_values,
+                                         dtype=np.float64))
+    # ALG 12: normalise advantages per environment family (network), so
+    # networks with different loss scales do not share one baseline
+    families = np.array([t.network_id for t in store])
+    A_norm = np.zeros_like(A)
+    for fam in np.unique(families):
+        m = families == fam
+        A_norm[m] = (A[m] - A[m].mean()) / (A[m].std() + 1e-8)
+    A = A_norm
     A_t = torch.as_tensor(A, dtype=torch.float32)
     R_c = torch.as_tensor(R_comp, dtype=torch.float32)        # (T, 4)
     logp_t = torch.as_tensor(logp_old, dtype=torch.float32)
@@ -118,13 +136,18 @@ def ppo_update(store, policy: "LoopGateMoE", lr: float = 3e-4,
             if len(batch) == 0:
                 continue
             pi_loss, v_loss, ent = 0.0, 0.0, 0.0
+            ratios = []
             for j in batch:
                 tr = store[j]
                 obs_like = _ObsView(tr)
+                # re-evaluate with the solution this step was taken under
+                # (loop features use |V|); otherwise the ratio is wrong
+                policy.set_solution(_sol_view(tr))
                 logits, values, _ = policy.forward(obs_like, tr.cycles,
                                                    tr.feasible)
                 logp_new = torch.log_softmax(logits, dim=0)[tr.action_idx]
                 ratio = torch.exp(logp_new - logp_t[j])
+                ratios.append(ratio.detach())
                 a = A_t[j]
                 l_pi = -torch.min(ratio * a,
                                   torch.clamp(ratio, 1 - clip, 1 + clip) * a)
@@ -144,9 +167,10 @@ def ppo_update(store, policy: "LoopGateMoE", lr: float = 3e-4,
                 stats["pi_loss"].append(float(pi_loss) / n)
                 stats["v_loss"].append(float(v_loss) / n)
                 stats["entropy"].append(float(ent.detach()) / n)
-                # KL approximation: E[ratio - 1 - log ratio] (monitored, not used)
-                with torch.no_grad():
-                    kl = float((ratio.detach() - 1 - torch.log(ratio.detach() + 1e-9)).mean())
+                # KL approximation E[r - 1 - log r] over the whole minibatch
+                # (monitored, not used in the loss)
+                r_all = torch.stack(ratios)
+                kl = float((r_all - 1 - torch.log(r_all + 1e-9)).mean())
                 stats["approx_kl"].append(kl)
 
     COUNTERS.ppo_updates += 1
@@ -155,6 +179,7 @@ def ppo_update(store, policy: "LoopGateMoE", lr: float = 3e-4,
         "pi_loss": float(np.mean(stats["pi_loss"])),
         "v_loss":  float(np.mean(stats["v_loss"])),
         "entropy": float(np.mean(stats["entropy"])),
+        "approx_kl": float(np.mean(stats["approx_kl"])),
         "mean_reward": float(rewards.mean()),
         "gae_lam": lam,
         "wall_s":  time.perf_counter() - t0,
@@ -173,3 +198,11 @@ class _ObsView:
         self.node_feats = torch.as_tensor(tr.node, dtype=torch.float32)
         self.edge_feats = torch.as_tensor(tr.edge, dtype=torch.float32)
         self.edge_index = torch.as_tensor(tr.eidx, dtype=torch.long)
+        # full tie list: the policy maps each tie to its expert slot with it
+        self.tie_mask = np.asarray(tr.tie_mask, dtype=np.int64)
+
+
+def _sol_view(tr):
+    """Solution stand-in holding the voltages the policy saw at this step."""
+    v = getattr(tr, "sol_v", None)
+    return None if v is None else SimpleNamespace(V=v)

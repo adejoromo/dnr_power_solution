@@ -40,18 +40,70 @@ def _most_connected(branch: pd.DataFrame) -> int:
 
 
 def _add_ties(branch: pd.DataFrame, slack_id: int, n_ties: int = 3) -> pd.DataFrame:
-    """Mark n_ties leaf branches as open tie switches so the env has actions."""
+    """Add n_ties NEW normally-open tie branches between distant feeder buses.
+
+    Each tie is an added branch (status 0, is_tie 1) joining two leaf buses
+    that are far apart on the feeder, so closing it creates a loop and the
+    feeder stays connected while open. (The earlier version opened an existing
+    leaf branch, which isolated that leaf bus and failed validation.)
+    Impedance is the median closed-branch impedance: an assumption, since the
+    raw sources do not list tie lines.
+    """
+    from collections import defaultdict
     if (branch["is_tie"] == 1).sum() >= 1:
         return branch
-    cnt = Counter(list(branch["from_bus"]) + list(branch["to_bus"]))
-    leaves = [b for b, c in cnt.items() if c == 1 and b != slack_id]
-    for leaf in sorted(leaves, reverse=True)[:n_ties]:
-        mask = (branch["to_bus"] == leaf) | (branch["from_bus"] == leaf)
-        if mask.any():
-            idx = branch.index[mask][0]
-            branch.at[idx, "status"] = 0
-            branch.at[idx, "is_tie"]  = 1
-    return branch
+    closed = branch[branch["status"] == 1]
+    adj: dict[int, list[int]] = defaultdict(list)
+    for f, t in zip(closed["from_bus"], closed["to_bus"]):
+        adj[int(f)].append(int(t))
+        adj[int(t)].append(int(f))
+    parent: dict[int, int | None] = {int(slack_id): None}
+    depth: dict[int, int] = {int(slack_id): 0}
+    queue = [int(slack_id)]
+    for u in queue:                       # BFS spanning tree from the slack
+        for w in adj[u]:
+            if w not in parent:
+                parent[w] = u
+                depth[w] = depth[u] + 1
+                queue.append(w)
+
+    def tree_dist(a: int, b: int) -> int:
+        d = 0
+        while a != b:
+            if depth[a] >= depth[b]:
+                a = parent[a]
+            else:
+                b = parent[b]
+            d += 1
+        return d
+
+    leaves = [b for b in adj if len(adj[b]) == 1 and b != slack_id and b in depth]
+    leaves.sort(key=lambda b: -depth[b])
+    cand = leaves[:60]                    # the deepest leaves are the best tie ends
+    scored = []
+    for i, a in enumerate(cand):
+        for b in cand[i + 1:]:
+            if b not in adj[a]:
+                scored.append((tree_dist(a, b), a, b))
+    scored.sort(reverse=True)
+    pairs: list[tuple[int, int]] = []
+    used: set[int] = set()
+    for _, a, b in scored:
+        if a in used or b in used:
+            continue
+        pairs.append((a, b))
+        used.update((a, b))
+        if len(pairs) == n_ties:
+            break
+    if len(pairs) < n_ties:
+        print(f"  warning: only {len(pairs)} of {n_ties} ties could be placed")
+    r_med = float(closed["r_ohm"].median())
+    x_med = float(closed["x_ohm"].median())
+    next_id = int(branch["branch_id"].max()) + 1 if len(branch) else 1
+    rows = [{"branch_id": next_id + i, "from_bus": a, "to_bus": b,
+             "r_ohm": round(r_med, 6), "x_ohm": round(x_med, 6),
+             "status": 0, "is_tie": 1} for i, (a, b) in enumerate(pairs)]
+    return pd.concat([branch, pd.DataFrame(rows)], ignore_index=True)
 
 
 def _write(name: str, bus: pd.DataFrame, branch: pd.DataFrame,
@@ -451,7 +503,12 @@ def main():
     ap = argparse.ArgumentParser(description="Convert raw datasets to canonical CSV")
     ap.add_argument("--only", nargs="*", choices=list(ALL.keys()),
                     help="Run only these converters (default: all)")
+    ap.add_argument("--out", default=None,
+                    help="Output folder for canonical CSVs (default: data/)")
     args = ap.parse_args()
+    global OUT
+    if args.out:
+        OUT = Path(args.out)
     targets = args.only or list(ALL.keys())
     print(f"Converting: {targets}\n")
     ok, fail = [], []

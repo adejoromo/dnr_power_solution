@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from dnr.env.graph_env import GraphDNREnv
 from dnr.io.csv_canonical import validate_and_load
 from dnr.report.profiler import EffortRecorder, record_solution_effort
+from dnr.schema.contract import KNOWN_OPTIMUM_IEEE33_KW
 from dnr.schema.graph import build_graph_data
 from dnr.solvers.base import topological_checks
 from dnr.solvers.bfs_balanced import BFSSweepSolver
@@ -64,14 +65,14 @@ def main():
         for (step, loss, r) in history:
             print(f"step {step:2d}: loss {loss:8.2f} kW  reward {r:+.4f}")
         rec.note_quality(sol, baseline_loss_kw=env.baseline.P_loss_kw,
-                         gap_to_best=(sol.P_loss_kw - 139.55) / 139.55
-                         if sol.P_loss_kw > 139.55 else 0.0)
+                         gap_to_best=(sol.P_loss_kw - KNOWN_OPTIMUM_IEEE33_KW) / KNOWN_OPTIMUM_IEEE33_KW
+                         if sol.P_loss_kw > KNOWN_OPTIMUM_IEEE33_KW else 0.0)
 
     eff = rec.finish()
     record_solution_effort(eff)
     print(f"\nfinal: {sol.P_loss_kw:.2f} kW  "
           f"(reduction {eff.loss_reduction_pct:.1f}% vs baseline, "
-          f"gap to known optimum 139.55 kW: {100*eff.gap_to_best:.1f}%)")
+          f"gap to known optimum {KNOWN_OPTIMUM_IEEE33_KW:.2f} kW: {100*eff.gap_to_best:.1f}%)")
     print(f"solver calls: {eff.solver_calls}  wall: {eff.wall_time_s:.2f} s  "
           f"memory: {eff.peak_mem_mb:.0f} MB")
     print("efficiency:", eff.efficiency())

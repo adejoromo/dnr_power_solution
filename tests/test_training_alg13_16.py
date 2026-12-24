@@ -4,7 +4,7 @@ import numpy as np
 import torch
 import pytest
 
-from dnr.env.graph_env import GraphDNREnv, RewardWeights
+from dnr.env.graph_env import GraphDNREnv, RewardWeights, Scenario
 from dnr.io.csv_canonical import validate_and_load
 from dnr.models.policy import LoopGateMoE
 from dnr.schema.graph import build_graph_data
@@ -65,6 +65,18 @@ def test_replay_is_weights_bounded():
     assert float(w.max()) <= 1.0 + 1e-9
 
 
+def test_replay_sample_respects_batch_limit_with_many_strata():
+    store = ReplayStore(max_size=20)
+    for i in range(12):
+        store.add(ReplayTransition(
+            network_id=f"net{i}", profile_id="scale1",
+            policy_version=0, node=[], edge=[], eidx=[[], []], cycles={},
+            feasible=[(0, 0)], action_idx=0, logp=0.0, reward=0.0,
+            reward_comp=[], done=True))
+    transitions, weights = store.sample(3)
+    assert len(transitions) == len(weights) == 3
+
+
 def test_replay_eviction_respects_max_size():
     store = ReplayStore(max_size=10)
     env = _env(); pol = _policy()
@@ -72,6 +84,22 @@ def test_replay_eviction_respects_max_size():
         env.reset()
         store.add_from_store(collect_rollout(env, pol, 5), "ieee33", "1.0", 0)
     assert len(store) <= 10
+
+
+def test_replay_store_round_trip(tmp_path):
+    env = _env()
+    rollout = collect_rollout(env, _policy(), 3)
+    path = tmp_path / "replay.jsonl"
+    store = ReplayStore(max_size=20, path=path)
+    store.add_from_store(rollout, "ieee33", "scale1.00", 4)
+    store.save()
+
+    loaded = ReplayStore(max_size=20, path=path)
+    loaded.load()
+    assert len(loaded) == len(rollout)
+    assert loaded._buf[0].network_id == "ieee33"
+    assert loaded._buf[0].profile_id == "scale1.00"
+    assert loaded._buf[0].tie_count == env.g0.n_ties
 
 
 # ---------------------------------------------------------------- ALG 14
@@ -133,6 +161,21 @@ def test_curriculum_status_keys():
     assert all(k in s for k in ("stage", "stage_idx", "episode", "last_proxy"))
 
 
+def test_rollout_resets_with_curriculum_scenarios():
+    env = _env()
+    env.max_steps = 1
+    scenarios = iter((0.75, 1.25))
+
+    def next_scenario():
+        return Scenario(
+            graph=env.g0, profile_scale=next(scenarios), network_id="ieee33")
+
+    transitions = collect_rollout(
+        env, _policy(), 2, reset_scenario=next_scenario)
+    assert transitions[1].profile_id == "scale0.75"
+    assert env.profile_scale == 1.25
+
+
 # ---------------------------------------------------------------- ALG 16
 
 def _env_factory(network_id, profile_scale, seed):
@@ -171,6 +214,37 @@ def test_eval_summary_keys():
     assert all(np.isfinite(v) for v in summary.values())
 
 
+def test_reference_map_solves_each_profile_scale(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    import dnr.audit.heuristic_ref as heuristic_ref
+    import dnr.schema.loops as loops
+    import dnr.training.eval_suite as es
+
+    scales = (0.5, 1.0, 1.5)
+    monkeypatch.setattr(es, "FROZEN_SUITE", {
+        "test": [{"network": "testnet", "profile_scale": scale, "seed": 0}
+                 for scale in scales]})
+    monkeypatch.setattr(es, "EVAL_LOG_PATH", tmp_path / "eval_log.jsonl")
+    monkeypatch.setattr(loops, "find_fundamental_loops",
+                        lambda graph: "loops")
+    seen_scales = []
+
+    def fake_sa(graph, loop_structure, **kwargs):
+        seen_scales.append(graph.scale)
+        return SimpleNamespace(P_loss_kw=100.0 * graph.scale ** 2)
+
+    monkeypatch.setattr(heuristic_ref, "branch_exchange_sa", fake_sa)
+
+    def env_factory(network, scale, seed):
+        return SimpleNamespace(g=SimpleNamespace(scale=scale))
+
+    reference_map = es.build_reference_map(env_factory, networks=("testnet",))
+    assert seen_scales == list(scales)
+    assert reference_map["testnet:0.5"] == 25.0
+    assert reference_map["testnet:1.0"] == 100.0
+    assert reference_map["testnet:1.5"] == 225.0
+
+
 def test_archive_update_appends_improvement(tmp_path):
     from dnr.training.eval_suite import ARCHIVE_PATH, EvalResult
     import time
@@ -179,13 +253,24 @@ def test_archive_update_appends_improvement(tmp_path):
     import dnr.training.eval_suite as es
     es.ARCHIVE_PATH = tmp_path / "archive.jsonl"
     pol = _policy()
-    results = run_eval_suite(pol, _env_factory, policy_version=0,
-                             build_refs=False)
+    # the archive ranks by gap-to-reference, so supply a stub reference
+    # (a 100 kW optimum per network:scale) instead of the SA map
+    from dnr.training.eval_suite import FROZEN_SUITE
+    stub_ref = {f"{sc['network']}:{sc['profile_scale']}": 100.0
+                for axis in FROZEN_SUITE.values() for sc in axis}
+    results = run_eval_suite(pol, _env_factory, reference_map=stub_ref,
+                             policy_version=0, build_refs=False)
+    assert all(r.gap_to_reference is not None for r in results)
     status_map = {f"{r.network}:{r.profile_scale}:{r.seed}": []
                   for r in results}
     added = archive_update(results, status_map, policy_version=0,
                            provenance="test")
     assert len(added) == len(results)       # first time: all are improvements
+    expected_status = {
+        f"{r.network}:{r.profile_scale}:{r.seed}": r.status for r in results}
+    assert all(entry.status == expected_status[entry.scenario_key]
+               for entry in added)
+    assert all(entry.status for entry in added)
     added2 = archive_update(results, status_map, policy_version=0,
                              provenance="test_repeat")
     # same quality -> no new entries (gap not strictly lower)

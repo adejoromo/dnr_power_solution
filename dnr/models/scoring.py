@@ -1,14 +1,13 @@
 ﻿"""Loop features, gate MLP, per-edge tie scorer and head re-initialization.
 
-Concepts C11/C12: experts correspond to fundamental loops (one per open
-tie), the gate routes by loop identity so every expert has a physical
-meaning, and the expert count is discovered from the data (K = number of
-open ties), never configured by hand. Goals stay out of the experts and
-live in the reward and the multi-objective critic heads.
+Concepts C11/C12 (revised): the gate routes over the open branches by their
+loop features (K = number of open branches, found from the data), and one
+shared scorer rates every candidate exchange. Routing keeps loop identity
+as an input; the scorer no longer has one head per loop. Goals stay out of
+the scorer and live in the reward and the multi-objective critic heads.
 
-ALG 22: the expert table and gate are sized by K; when a checkpoint meets
-a network with a different tie count only these heads are re-initialized,
-the encoder body transfers untouched.
+ALG 22: neither the scorer nor the gate depends on K, so a checkpoint
+transfers to a network of another size without rebuilding parameters.
 """
 from __future__ import annotations
 
@@ -34,8 +33,8 @@ def loop_features(g, sol, tie: int, cycle_edges: list[int],
     for e in src:
         buses.append(int(g.edge_index[0, e]))
     buses.append(int(g.edge_index[1, src[-1]]))
-    vmag = np.abs(sol.V) if sol is not None and sol.V is not None \
-        else np.ones(g.n_buses)
+    vmag = (np.abs(sol.V) if sol is not None and sol.V is not None
+            else np.asarray(g.node_feats[:, 0]))
     t = int(tie)
     r_tie = float(g.edge_feats[t, 0])
     x_tie = float(g.edge_feats[t, 1])
@@ -81,18 +80,15 @@ class LoopGate(nn.Module):
 
 
 def head_reinit(policy, K_new: int) -> bool:
-    """ALG 22: rebuild the action head and gate when the tie count differs.
+    """ALG 22: record a change of network size.
 
-    The encoder body is untouched - transferred knowledge lives in the
-    message passing, not in the head. Returns True if a re-init happened.
+    The scorer and gate take no K-dependent shape, so a different count of
+    open branches needs no parameter rebuild; the encoder and the scorer
+    transfer as they are. Returns True when the count changed.
     """
     if policy.K == K_new:
         policy.reinit_log.append("reused")
         return False
-    d = policy.encoder.d
-    policy.experts = nn.ModuleList(
-        [LoopExpert(d) for _ in range(K_new)]).to(policy._device)
-    policy.gate = LoopGate().to(policy._device)
     policy.K = K_new
-    policy.reinit_log.append(f"reinit(K={K_new})")
+    policy.reinit_log.append(f"resized(K={K_new})")
     return True

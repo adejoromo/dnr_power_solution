@@ -19,6 +19,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[2]
 ARCHIVE_PATH = ROOT / "reports" / "best_config_archive.jsonl"
 EVAL_LOG_PATH = ROOT / "reports" / "eval_log.jsonl"
+REFERENCE_CACHE_PATH = ROOT / "reports" / "reference_map.json"
 
 
 # ---------------------------------------------------------------- frozen suite definition
@@ -46,18 +47,49 @@ FROZEN_SUITE = {
 }
 
 
-def build_reference_map(env_factory, budget: int = 2000,
-                        networks: tuple = ("ieee33", "ieee69")) -> dict:
-    """SA reference losses per network - the honest yardstick (C20).
+# the transfer axis is only a transfer probe if its networks were never trained on
+from dnr.training.curriculum import HELD_OUT_NETWORKS  # noqa: E402
 
-    Cached on disk (reports/reference_map.json) keyed by network, so the
-    expensive SA only runs once per network.
+assert {sc["network"] for sc in FROZEN_SUITE["transfer"]} <= HELD_OUT_NETWORKS, \
+    "transfer axis must use held-out networks"
+
+
+def suite_networks(suite: dict | None = None) -> tuple:
+    """Networks a suite touches, in first-seen order."""
+    suite = suite or FROZEN_SUITE
+    seen: dict[str, None] = {}
+    for scenarios in suite.values():
+        for sc in scenarios:
+            seen.setdefault(sc["network"], None)
+    return tuple(seen)
+
+
+def build_reference_map(env_factory, budget: int = 2000,
+                        networks: tuple | None = None,
+                        suite: dict | None = None) -> dict:
+    """Reference losses per network: near-exact for small systems, SA for large.
+
+    For networks with n_buses <= SIZE_THRESHOLD (100), uses exhaustive
+    depth-2 enumeration via milp_reference (gap_label='near-exact'); falls
+    back to SA for larger networks (gap_label='heuristic'). Both are honest
+    per Concept C19/C20.
+
+    Cached on disk (reports/reference_map.json) keyed by network + scale +
+    solver_version + budget so a stale value from a different solver or budget
+    can never be reused.
     """
     import json as _json
     from dnr.audit.heuristic_ref import branch_exchange_sa
+    from dnr.audit.milp_ref import milp_reference, SIZE_THRESHOLD
     from dnr.schema.loops import find_fundamental_loops
+    from dnr.solvers.bfs_balanced import SOLVER_VERSION
 
-    cache_path = EVAL_LOG_PATH.parent / "reference_map.json"
+    suite = suite or FROZEN_SUITE
+    networks = networks or suite_networks(suite)
+    cache_path = REFERENCE_CACHE_PATH
+    # Cache key includes solver version + budget so stale entries are
+    # automatically invalidated when either changes.
+    ref_version = f"enum-b{budget}-{SOLVER_VERSION}"
     cache: dict = {}
     if cache_path.exists():
         try:
@@ -65,34 +97,46 @@ def build_reference_map(env_factory, budget: int = 2000,
         except Exception:
             cache = {}
 
+    scales = sorted({
+        float(sc["profile_scale"])
+        for scenarios in suite.values()
+        for sc in scenarios
+    })
     map_: dict[str, float] = {}
     dirty = False
     for net in networks:
-        if net in cache:
-            map_[f"{net}:1.0"] = cache[net]
-            continue
-        try:
-            env = env_factory(net, 1.0, 0)
-            g = env.g0
+        for scale in scales:
+            key = f"{ref_version}:{net}:{float(scale)}"
+            if key in cache:
+                map_[f"{net}:{float(scale)}"] = cache[key]
+                continue
+
+            env = env_factory(net, scale, 0)
+            g = env.g
+
+            # Try the near-exact enumeration reference first (ALG 17).
+            # It is affordable for n_buses <= SIZE_THRESHOLD and correct.
+            if g.n_buses <= SIZE_THRESHOLD:
+                ref = milp_reference(g, profile_scale=scale)
+                if ref.gap_label != "refused" and ref.P_loss_kw < float("inf"):
+                    cache[key] = ref.P_loss_kw
+                    dirty = True
+                    map_[f"{net}:{float(scale)}"] = ref.P_loss_kw
+                    continue
+                # refused or failed — fall through to SA
+
+            # SA reference for large networks or fallback (ALG 18)
             loops = find_fundamental_loops(g)
             res = branch_exchange_sa(g, loops, budget=budget, seed=0)
-            cache[net] = res.P_loss_kw
+            cache[key] = res.P_loss_kw
             dirty = True
-            map_[f"{net}:1.0"] = res.P_loss_kw
-        except Exception:
-            continue
+            map_[f"{net}:{float(scale)}"] = res.P_loss_kw
 
     if dirty:
         cache_path.parent.mkdir(parents=True, exist_ok=True)
         cache_path.write_text(_json.dumps(cache, indent=2), encoding="utf-8")
 
-    # scaled scenarios reuse the scale-1.0 reference proportionally
-    out = dict(map_)
-    for k, v in map_.items():
-        net = k.split(":")[0]
-        for sc in (0.5, 0.75, 1.25, 1.5):
-            out[f"{net}:{sc}"] = v * sc
-    return out
+    return map_
 
 
 @dataclass
@@ -109,6 +153,7 @@ class EvalResult:
     wall_s: float
     policy_version: int
     timestamp: float = field(default_factory=time.time)
+    status: list = field(default_factory=list)
 
 
 @dataclass
@@ -128,7 +173,9 @@ class ArchiveEntry:
 
 def run_eval_suite(policy, env_factory, reference_map: dict | None = None,
                    policy_version: int = 0,
-                   build_refs: bool = True) -> list[EvalResult]:
+                   build_refs: bool = True,
+                   suite: dict | None = None,
+                   log_path: Path | None = None) -> list[EvalResult]:
     """Run the frozen suite with a greedy policy rollout on each scenario.
 
     env_factory(network_id, profile_scale, seed) -> GraphDNREnv, already reset.
@@ -137,9 +184,10 @@ def run_eval_suite(policy, env_factory, reference_map: dict | None = None,
     computed per network (honest heuristic yardstick, Concept C20).
     """
     if reference_map is None and build_refs:
-        reference_map = build_reference_map(env_factory)
+        reference_map = build_reference_map(env_factory, suite=suite)
+    suite = suite or FROZEN_SUITE
     results = []
-    for axis, scenarios in FROZEN_SUITE.items():
+    for axis, scenarios in suite.items():
         for sc in scenarios:
             env = env_factory(sc["network"], sc["profile_scale"], sc["seed"])
             env.reset()
@@ -148,7 +196,7 @@ def run_eval_suite(policy, env_factory, reference_map: dict | None = None,
             obs = env.observation()
             ops = 0
             for _ in range(env.max_steps):
-                cycles = {t: env._cycle_edges(t) for t in env._open_ties()}
+                cycles = {t: env._cycle_edges(t) for t in env._open_branches()}
                 feasible = env.feasible_actions()
                 if not feasible:
                     break
@@ -183,54 +231,64 @@ def run_eval_suite(policy, env_factory, reference_map: dict | None = None,
                 P_loss_kw=env.sol.P_loss_kw, v_min=env.sol.v_min,
                 band_fraction=env.sol.band_fraction,
                 switch_ops=ops, gap_to_reference=gap,
-                wall_s=wall, policy_version=policy_version)
+                wall_s=wall, policy_version=policy_version,
+                status=env.status.tolist())
             results.append(res)
-            _append_eval_log(res)
+            _append_eval_log(res, log_path)
     return results
 
 
-def _append_eval_log(res: EvalResult):
-    EVAL_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
-    with open(EVAL_LOG_PATH, "a", encoding="utf-8") as f:
+def _append_eval_log(res: EvalResult, path: Path | None = None):
+    path = Path(path) if path else EVAL_LOG_PATH
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a", encoding="utf-8") as f:
         f.write(json.dumps(asdict(res)) + "\n")
 
 
 # ---------------------------------------------------------------- archive
 
-def _read_archive() -> list[ArchiveEntry]:
-    if not ARCHIVE_PATH.exists():
+def _read_archive(path: Path | None = None) -> list[ArchiveEntry]:
+    path = Path(path) if path else ARCHIVE_PATH
+    if not path.exists():
         return []
     return [ArchiveEntry(**json.loads(l))
-            for l in ARCHIVE_PATH.read_text(encoding="utf-8").splitlines()
+            for l in path.read_text(encoding="utf-8").splitlines()
             if l.strip()]
 
 
 def archive_update(results: list[EvalResult], status_map: dict,
-                   policy_version: int, provenance: str = "") -> list[ArchiveEntry]:
+                   policy_version: int, provenance: str = "",
+                   path: Path | None = None) -> list[ArchiveEntry]:
     """Append to the archive when a scenario class gap improves.
 
     status_map: {scenario_key -> switch status list}
     Returns newly appended entries (empty if nothing improved).
+    Results without a reference gap are not archived: the archive ranks by
+    gap-to-reference only, and a raw kW value in that field would mix units.
     """
-    existing = {e.scenario_key: e for e in _read_archive()}
+    path = Path(path) if path else ARCHIVE_PATH
+    existing = {e.scenario_key: e for e in _read_archive(path)}
     new_entries = []
-    ARCHIVE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    path.parent.mkdir(parents=True, exist_ok=True)
     for res in results:
         key = f"{res.network}:{res.profile_scale}:{res.seed}"
         gap = res.gap_to_reference
         if gap is None:
-            gap = res.P_loss_kw           # use raw loss if no reference
+            continue
         prev = existing.get(key)
         if prev is None or gap < prev.gap_to_reference:
+            status = status_map.get(key) or res.status
+            if not status:
+                raise ValueError(f"missing switch configuration for {key}")
             entry = ArchiveEntry(
                 scenario_key=key, P_loss_kw=res.P_loss_kw,
                 gap_to_reference=gap, switch_ops=res.switch_ops,
-                status=status_map.get(key, []),
+                status=status,
                 policy_version=policy_version,
                 metrics={"v_min": res.v_min,
                          "band_fraction": res.band_fraction},
                 provenance=provenance)
-            with open(ARCHIVE_PATH, "a", encoding="utf-8") as f:
+            with open(path, "a", encoding="utf-8") as f:
                 f.write(json.dumps(asdict(entry)) + "\n")
             new_entries.append(entry)
     return new_entries

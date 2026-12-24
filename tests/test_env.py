@@ -39,7 +39,7 @@ def test_reset_baseline(env):
     assert env.baseline.valid and env.baseline.converged
     assert 200.0 < env.baseline.P_loss_kw < 220.0
     assert env.band == (0.95, 1.05)          # single source of truth
-    assert len(env._open_ties()) == 5
+    assert len(env._open_branches()) == 5
 
 
 def test_feasible_action_count(env):
@@ -87,7 +87,7 @@ def test_valid_exchange_keeps_radiality_and_updates_state(env):
 
 def test_reward_mirrors_solver_delta(env):
     before_loss, before_vmin = env.sol.P_loss_kw, env.sol.v_min
-    tie = env._open_ties()[0]
+    tie = env._open_branches()[0]
     cycle = env._cycle_edges(tie)
     r = env.step((tie, cycle[0]))
     w = env.w

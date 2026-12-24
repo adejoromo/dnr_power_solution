@@ -8,6 +8,7 @@ no-op (already optimal) is reported as a success with evidence.
 """
 from __future__ import annotations
 
+import logging
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -19,15 +20,18 @@ import numpy as np
 from dnr.audit.heuristic_ref import audit_reference
 from dnr.audit.attribution import attribution_fingerprint
 from dnr.env.graph_env import GraphDNREnv, RewardWeights
-from dnr.io.csv_canonical import validate_and_load
+from dnr.io.registry import load_network
 from dnr.report.plots import metric_cards_data, voltage_profile_data
 from dnr.report.profiler import (COUNTERS, EffortRecorder,
                                   record_solution_effort, profile_op)
 from dnr.report.report import (ActionRecord, Report, build_report)
+from dnr.schema.contract import V_BAND
 from dnr.schema.graph import build_graph_data
 from dnr.schema.loops import find_fundamental_loops
 from dnr.solvers.bfs_balanced import BFSSweepSolver
 from dnr.training.eval_suite import archive_update
+
+log = logging.getLogger(__name__)
 
 CHECKPOINTS_DIR = Path(__file__).resolve().parents[2] / "checkpoints"
 REPORTS_DIR     = Path(__file__).resolve().parents[2] / "reports"
@@ -38,7 +42,7 @@ class JobSpec:
     upload_path: str
     mode: str           = "zero_shot"      # zero_shot | fine_tune
     checkpoint: str     = ""
-    band: tuple         = (0.95, 1.05)
+    band: tuple         = V_BAND
     budget: int         = 100
     seed: int           = 0
     solver_backend: str = "bfs"
@@ -74,7 +78,8 @@ def run_job(spec: JobSpec) -> Report:
     try:
         # S1-S4: validate and build graph
         _update(jid, "running", "validating")
-        tables, meta = validate_and_load(spec.upload_path)
+        tables, meta = load_network(spec.upload_path)
+        meta.v_band = tuple(spec.band)          # the job's band, not a default
 
         _update(jid, "running", "building_graph")
         g = build_graph_data(tables, meta)
@@ -115,18 +120,65 @@ def run_job(spec: JobSpec) -> Report:
                 attr = attribution_fingerprint(policy, env, n_scenarios=2)
                 attr_summary = attr.summary()
             except Exception:
-                pass
+                # attribution is optional: the job still completes, but record why
+                log.warning("attribution failed for job %s", jid, exc_info=True)
 
-        # S11: complexity profile
+        # S11: complexity profile — measure individual ops and collect
+        # hardware + memory info for the compute summary panel (ALG 23).
+        import tracemalloc
+        from dnr.report.profiler import hardware_signature, REGISTRY
+
+        # measure the three operations the UI shows individually
+        t_validate = profile_op("validate", g.n_buses, g.n_edges,
+                                lambda: load_network(spec.upload_path), repeats=2)
+        t_build = profile_op("build_graph", g.n_buses, g.n_edges,
+                             lambda: build_graph_data(tables, meta), repeats=2)
+        t_solve = profile_op("solve", g.n_buses, g.n_edges,
+                             lambda: solver.solve(g, g.status), repeats=3)
+
+        # estimate peak Python memory via tracemalloc (lightweight snapshot)
+        tracemalloc.start()
+        _tmp_sol = solver.solve(g, g.status)
+        _, _py_peak = tracemalloc.get_traced_memory()
+        tracemalloc.stop()
+        peak_py_mb = round(_py_peak / 1e6, 3)
+
+        # policy parameter count (0 when running without a checkpoint)
+        n_params = (sum(p.numel() for p in policy.parameters())
+                    if policy is not None else 0)
+        policy_name = type(policy).__name__ if policy is not None else "none"
+
+        wall_now = time.perf_counter() - t_start
         complexity = {
-            "n_nodes": g.n_buses,
-            "n_edges": g.n_edges,
-            "n_ties":  g.n_ties,
-            "solver_calls": COUNTERS.solver_calls,
-            "wall_s":  time.perf_counter() - t_start,
+            # topology
+            "n_nodes":        g.n_buses,
+            "n_edges":        g.n_edges,
+            "n_ties":         g.n_ties,
+            # solver effort
+            "solver_calls":   COUNTERS.solver_calls,
+            "env_steps":      COUNTERS.env_steps,
+            "ppo_updates":    getattr(COUNTERS, "ppo_updates", 0),
+            "configs_evaluated": result.get("evidence", {}).get("steps", 0),
+            # timing
+            "wall_s":         wall_now,
+            "validate_ms":    round(t_validate.measured_ms, 3),
+            "build_graph_ms": round(t_build.measured_ms, 3),
+            "solve_ms":       round(t_solve.measured_ms, 3),
+            # memory
+            "peak_py_mb":     peak_py_mb,
+            # policy
+            "parameters":     n_params,
+            "policy":         policy_name,
+            "head_reinit":    bool(head_reinit),
+            # predicted complexities (from registry)
+            "predicted": {
+                op: REGISTRY.get(op, ("?", None))[0]
+                for op in ("validate", "build_graph", "solve",
+                           "zero_shot_step", "beam_search", "sa_ref")
+            },
+            # hardware
+            "hardware":       hardware_signature(),
         }
-        profile_op("solve", g.n_buses, g.n_edges,
-                   lambda: solver.solve(g, g.status), repeats=3)
 
         # S12: build report and archive
         wall = time.perf_counter() - t_start
@@ -163,10 +215,12 @@ def run_job(spec: JobSpec) -> Report:
                             gap_to_reference=report.gap,
                             wall_s=wall,
                             policy_version=0)
-            archive_update([er], {}, policy_version=0,
+            archive_update([er], {f"{network_name}:1.0:{spec.seed}":
+                                  env.status.tolist()}, policy_version=0,
                             provenance=f"job_{jid}")
         except Exception:
-            pass
+            # the archive is a side effect of the job, not its result
+            log.warning("archive update failed for job %s", jid, exc_info=True)
 
         return report
 
@@ -187,7 +241,7 @@ def beam_search(g, solver, policy, baseline_sol, beam_width: int = 4,
     `base_status` is the pre-reconfiguration switch state to start from.
     Returns {'sol', 'actions', 'configs_evaluated'}.
     """
-    from dnr.env.graph_env import cycle_edges, feasible_pairs, open_ties
+    from dnr.env.graph_env import cycle_edges, feasible_pairs, open_branches
     from dnr.solvers.base import topological_checks
     import numpy as np
 
@@ -207,6 +261,7 @@ def beam_search(g, solver, policy, baseline_sol, beam_width: int = 4,
         o.node_feats = node
         o.edge_feats = edge
         o.edge_index = g.edge_index
+        o.tie_mask = g.tie_mask          # full tie list: expert slots
         o.n_edges = g.n_edges
         o.n_buses = g.n_buses
         o.bus_pos = g.bus_pos
@@ -225,7 +280,7 @@ def beam_search(g, solver, policy, baseline_sol, beam_width: int = 4,
     for depth in range(max_depth):
         candidates = []
         for (status, sol, actions) in beams:
-            ties = open_ties(g, status)
+            ties = open_branches(g, status)
             if not ties:
                 continue
             feas = feasible_pairs(g, status)
@@ -302,7 +357,7 @@ def solve_with_tier_ladder(env, policy, budget: int, seed: int,
     obs = env.observation()
     done, step = False, 0
     while not done and step < budget:
-        cycles  = {t: env._cycle_edges(t) for t in env._open_ties()}
+        cycles  = {t: env._cycle_edges(t) for t in env._open_branches()}
         feasible = env.feasible_actions()
         if not feasible:
             break
@@ -410,13 +465,15 @@ def _load_policy(checkpoint: str, K: int):
     if not cp.exists():
         cp = CHECKPOINTS_DIR / checkpoint
     if not cp.exists():
-        return None, False
+        # a named checkpoint that is not there is an error, not "no policy":
+        # running without it would silently report a different method
+        raise FileNotFoundError(f"checkpoint not found: {checkpoint}")
     import torch
-    from dnr.models.policy import LoopGateMoE
+    from dnr.models.policy import resolve_device
+    from dnr.training.driver import rebuild_policy_from_checkpoint
     state = torch.load(cp, map_location="cpu")
-    K_ckpt = state.get("K", K)
-    pol = LoopGateMoE(K=K_ckpt, d=state.get("d", 32))
-    pol.load_state_dict(state["policy"])
+    # DNR_DEVICE selects where the service runs inference (cpu or cuda)
+    pol = rebuild_policy_from_checkpoint(state, device=resolve_device())
     reinit = pol.reinit_heads(K)
     return pol, reinit
 

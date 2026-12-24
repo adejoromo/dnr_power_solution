@@ -289,7 +289,7 @@ class EffortRecorder:
     Usage (in the tier ladder, the reference solvers and the arm runner):
 
         with EffortRecorder("sa", "ieee33", g) as rec:
-            config = branch_exchange_sa(g, budget)
+            config = branch_exchange_sa(g, budget=budget)
             rec.note_quality(sol)
         record_solution_effort(rec.finish())
     """

@@ -81,6 +81,21 @@ def test_alias_mapping(tmp_path):
     assert tables.branch["is_tie"].tolist() == [0, 0, 1]
 
 
+def test_excel_workbook_loads_canonical_sheets(tmp_path):
+    import pandas as pd
+
+    workbook = tmp_path / "network.xlsx"
+    with pd.ExcelWriter(workbook) as writer:
+        for table in ("bus", "branch", "config"):
+            pd.read_csv(DATA / f"{table}.csv").to_excel(
+                writer, sheet_name=table, index=False)
+
+    tables, meta = validate_and_load(workbook)
+    assert len(tables.bus) == 33
+    assert len(tables.branch) == 37
+    assert meta.slack_bus == 1
+
+
 def test_missing_column_rejected_with_alias_hint(tmp_path):
     import pandas as pd
     d = tmp_path

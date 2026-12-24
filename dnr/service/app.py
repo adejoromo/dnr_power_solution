@@ -10,9 +10,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+from dnr.schema.contract import V_BAND
 import shutil
 import uuid
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
@@ -41,6 +42,20 @@ async def root():
     return JSONResponse({"service": "DNR PPO-MoE", "version": "0.1.0"})
 
 
+def _safe_upload_name(raw: str | None) -> str:
+    """Reduce a client-supplied filename to a plain file name.
+
+    Only the last path component is kept (Windows and POSIX separators are
+    both treated as separators), so "../../x.csv" or "/etc/x" cannot escape
+    the job's upload directory.
+    """
+    name = PurePosixPath((raw or "").replace("\\", "/")).name
+    if name in ("", ".", ".."):
+        raise HTTPException(status_code=400,
+                            detail=f"invalid upload file name: {raw!r}")
+    return name
+
+
 @app.post("/jobs", status_code=202)
 async def create_job(background_tasks: BackgroundTasks,
                      files: list[UploadFile] = File(...),
@@ -50,22 +65,30 @@ async def create_job(background_tasks: BackgroundTasks,
     upload_dir = UPLOADS_DIR / job_id
     upload_dir.mkdir(parents=True, exist_ok=True)
 
-    for uf in files:
-        dest = upload_dir / uf.filename
+    # validate every name before writing anything, so a bad name leaves no partial upload
+    safe_names = [_safe_upload_name(uf.filename) for uf in files]
+    base = upload_dir.resolve()
+    for uf, name in zip(files, safe_names):
+        dest = (upload_dir / name).resolve()
+        if dest.parent != base:               # defence in depth
+            shutil.rmtree(upload_dir)
+            raise HTTPException(status_code=400, detail="invalid upload file name")
         with open(dest, "wb") as f:
             shutil.copyfileobj(uf.file, f)
 
-    # quick header check: at least bus.csv, branch.csv, config.csv
-    names = {f.filename.lower() for f in files}
+    # Accept either the three CSV tables, one workbook, or a ZIP containing them.
+    names = {n.lower() for n in safe_names}
     required = {"bus.csv", "branch.csv", "config.csv"}
-    missing = required - names
-    if missing:
+    has_csv_tables = required.issubset(names)
+    has_excel = any(Path(name).suffix.lower() == ".xlsx" for name in names)
+    has_zip = any(Path(name).suffix.lower() == ".zip" for name in names)
+    if not (has_csv_tables or has_excel or has_zip):
         shutil.rmtree(upload_dir)
         raise HTTPException(
             status_code=400,
-            detail=(f"Missing files: {sorted(missing)}. "
-                    f"Upload bus.csv, branch.csv and config.csv "
-                    f"(or use column aliases — see /docs)."))
+            detail=("Upload bus.csv, branch.csv and config.csv, one .xlsx "
+                    "workbook with bus, branch, and config sheets, or a .zip "
+                    "archive containing either format."))
 
     try:
         spec_dict = json.loads(spec)
@@ -75,6 +98,7 @@ async def create_job(background_tasks: BackgroundTasks,
     job_spec = JobSpec(upload_path=str(upload_dir), job_id=job_id,
                        mode=spec_dict.get("mode", "zero_shot"),
                        checkpoint=spec_dict.get("checkpoint", ""),
+                       band=tuple(spec_dict.get("band", V_BAND)),
                        budget=int(spec_dict.get("budget", 100)),
                        seed=int(spec_dict.get("seed", 0)))
     enqueue(job_spec)

@@ -1,0 +1,10 @@
+PASS  1. Catalog + data loading
+PASS  2. Graph construction
+PASS  3. BFS solver base case
+PASS  4. Near-exact reference
+PASS  5. Environment reset
+PASS  6. Env step + reward check
+PASS  7. Policy forward pass
+PASS  8. Full job run
+PASS  9. Profiles module
+PASS  10. Registry format detect

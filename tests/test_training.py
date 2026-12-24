@@ -54,6 +54,16 @@ def test_discounted_returns_boundary():
     assert np.isfinite(adv).all()
 
 
+def test_gae_bootstraps_nonterminal_rollout_end():
+    rewards = np.array([1.0])
+    values = np.array([0.25])
+    dones = np.array([False])
+    adv, returns = gae(rewards, values, dones, gamma=0.5, lam=1.0,
+                       last_value=2.0)
+    assert adv[0] == 1.75
+    assert returns[0] == 2.0
+
+
 def test_ppo_update_runs_and_logs():
     env = _env()
     pol = LoopGateMoE(K=5, d=16)

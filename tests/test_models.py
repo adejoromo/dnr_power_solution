@@ -97,22 +97,25 @@ def test_schema_mask_zeroes_inactive_columns():
 # ---------------------------------------------------------------- ALG 10
 
 def _cycles(env):
-    return {t: env._cycle_edges(t) for t in env._open_ties()}
+    return {t: env._cycle_edges(t) for t in env._open_branches()}
 
 
 def test_policy_logits_cover_feasible_actions(env33):
     ls = env33.loop_structure
-    pol = LoopGateMoE(K=5, d=32, coupling_mask=ls.coupling_mask)
+    fully_coupled = np.ones_like(ls.coupling_mask)
+    pol = LoopGateMoE(K=5, d=32, coupling_mask=fully_coupled)
     obs = env33.observation()
     pol.set_solution(env33.sol)
     feasible = env33.feasible_actions()
     logits, values, stats = pol.forward(obs, _cycles(env33), feasible)
     assert logits.shape == (len(feasible),)
-    assert torch.isfinite(logits[logits > -1e8]).all()   # unblocked logits finite
+    assert (logits > -1e8).all()
+    assert torch.isfinite(logits).all()
     assert values.shape == (4,)
     assert len(stats["gate_routing"]) == 5
     assert abs(sum(stats["gate_routing"]) - 1.0) < 1e-5
     assert "blocked_loops" in stats and "active_loops" in stats
+    assert stats["blocked_loops"] == []
 
 
 def test_policy_act_returns_valid_action(env33):
@@ -138,7 +141,7 @@ def test_gradients_flow(env33):
     loss.backward()
     grads = [p.grad for p in pol.parameters() if p.grad is not None]
     assert len(grads) > 0
-    assert any(p.grad.abs().sum() > 0 for p in pol.experts.parameters())
+    assert any(p.grad.abs().sum() > 0 for p in pol.scorer.parameters())
 
 
 # ---------------------------------------------------------------- ALG 22
@@ -148,13 +151,30 @@ def test_head_reinit_on_changed_tie_count(env33):
     pol = LoopGateMoE(K=5, d=32, coupling_mask=ls.coupling_mask)
     enc_params_before = [p.data.clone() for p in pol.encoder.parameters()]
 
+    scorer_before = [p.data.clone() for p in pol.scorer.parameters()]
     assert pol.reinit_heads(3) is True
-    assert len(pol.experts) == 3 and pol.K == 3
-    assert pol.reinit_log[-1] == "reinit(K=3)"
+    assert pol.K == 3
+    assert pol.reinit_log[-1] == "resized(K=3)"
     # coupling mask cleared when no new mask provided
     assert pol._coupling_mask is None
+    # neither the encoder nor the shared scorer is rebuilt by a resize
     for p_old, p_now in zip(enc_params_before, pol.encoder.parameters()):
+        assert torch.equal(p_old, p_now)
+    for p_old, p_now in zip(scorer_before, pol.scorer.parameters()):
         assert torch.equal(p_old, p_now)
 
     assert pol.reinit_heads(3) is False
     assert pol.reinit_log[-1] == "reused"
+
+
+def test_checkpoint_with_coupling_mask_loads_into_fresh_policy(env33):
+    """A trained policy saves the coupling-mask buffer; a fresh one must load it."""
+    ls = env33.loop_structure
+    trained = LoopGateMoE(K=5, d=32, coupling_mask=ls.coupling_mask)
+    state = trained.state_dict()
+    assert "_coupling_mask" in state
+
+    fresh = LoopGateMoE(K=5, d=32)              # no mask, as in the service
+    fresh.load_policy_state(state)
+    for k, v in trained.state_dict().items():
+        assert torch.equal(v, fresh.state_dict()[k]), k

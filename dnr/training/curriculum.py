@@ -31,24 +31,44 @@ class Stage:
     promotion_threshold: float = 0.05  # gap-to-reference to promote
 
 
-# built-in stage ladder (Concept C14 / ALG 15)
+# Networks the frozen evaluation uses as unseen transfer targets (ALG 16).
+# They must never appear in a training stage: a transfer score on a network
+# the policy trained on is not a transfer score.
+# The sets come from the dataset catalogue (configs/datasets.yaml), so adding
+# a network there joins the training pool or the held-out set by its role.
+def _catalog_names(role: str, fallback: tuple) -> list[str]:
+    from dnr.io.registry import get_catalog
+    names = get_catalog().names(role)
+    return names or list(fallback)
+
+
+HELD_OUT_NETWORKS = frozenset(_catalog_names("heldout", ("ieee69",)))
+TRAIN_NETWORKS = _catalog_names("train", ("ieee33",))
+
+# built-in stage ladder (Concept C14 / ALG 15). Training networks only;
+# held-out networks are excluded (checked below).
 DEFAULT_STAGES = [
-    Stage("S1_synthetic",   networks=["ieee33"],
+    Stage("S1_synthetic",   networks=list(TRAIN_NETWORKS),
           profile_scales=[0.5, 0.75, 1.0], load_jitter=0.05,
           promotion_threshold=0.08),
-    Stage("S2_benchmarks",  networks=["ieee33", "ieee69"],
+    Stage("S2_benchmarks",  networks=list(TRAIN_NETWORKS),
           profile_scales=[0.75, 1.0, 1.25], load_jitter=0.1,
           promotion_threshold=0.06),
-    Stage("S3_larger",      networks=["ieee33", "ieee69"],
+    Stage("S3_larger",      networks=list(TRAIN_NETWORKS),
           profile_scales=[0.5, 0.75, 1.0, 1.25, 1.5], load_jitter=0.15,
           switch_cost=0.02, promotion_threshold=0.05),
-    Stage("S4_recorded",    networks=["ieee33", "ieee69"],
+    Stage("S4_recorded",    networks=list(TRAIN_NETWORKS),
           profile_scales=[1.0], load_jitter=0.2, switch_cost=0.02,
           promotion_threshold=0.04),
-    Stage("S5_full_pool",   networks=["ieee33", "ieee69"],
+    Stage("S5_full_pool",   networks=list(TRAIN_NETWORKS),
           profile_scales=[0.5, 0.75, 1.0, 1.25, 1.5], load_jitter=0.2,
           switch_cost=0.02, promotion_threshold=0.03),
 ]
+
+for _st in DEFAULT_STAGES:
+    _leaked = HELD_OUT_NETWORKS.intersection(_st.networks)
+    if _leaked:
+        raise ValueError(f"stage {_st.name} trains on held-out {sorted(_leaked)}")
 
 
 @dataclass

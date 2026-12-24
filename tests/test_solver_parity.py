@@ -17,7 +17,7 @@ from dnr.schema.graph import build_graph_data
 from dnr.solvers.base import topological_checks
 from dnr.solvers.bfs_balanced import BFSSweepSolver
 from dnr.solvers.pandapower_backend import PandapowerBackend
-from dnr.solvers.parity import parity_check
+from dnr.solvers.parity import TOLERANCES, parity_check
 
 DATA = Path(__file__).parent.parent / "data" / "ieee33"
 
@@ -85,9 +85,9 @@ def test_sweep_base_case_known_values(fixture, sweep):
     _, _, g = fixture
     sol = sweep.solve(g)
     assert sol.valid and sol.converged
-    # Baran-Wu base case: ~211 kW loss, v_min ~0.9086 pu
-    assert 200.0 < sol.P_loss_kw < 220.0, sol.P_loss_kw
-    assert 0.90 < sol.v_min < 0.92, sol.v_min
+    # Baran-Wu base case: ~202.7 kW loss, v_min ~0.913 pu
+    assert 202.0 < sol.P_loss_kw < 203.5, sol.P_loss_kw
+    assert 0.912 < sol.v_min < 0.914, sol.v_min
     assert sol.band_fraction < 1.0            # buses below 0.95 exist
 
 
@@ -127,8 +127,8 @@ def test_parity_metrics_close(fixture, sweep, pp_backend):
     tables, _, g = fixture
     a = sweep.solve(g)
     b = pp_backend.solve(g, tables=tables)
-    assert abs(a.P_loss_kw - b.P_loss_kw) < 20.0        # 20 W
-    assert abs(a.v_min - b.v_min) < 0.001
+    assert abs(a.P_loss_kw - b.P_loss_kw) < TOLERANCES["P_loss_kw"]
+    assert abs(a.v_min - b.v_min) < TOLERANCES["v_min"]
     slack = g.bus_pos(g.meta.slack_bus)
     dv = np.max(np.abs(np.delete(np.abs(a.V), slack)
                        - np.delete(np.abs(b.V), slack)))
